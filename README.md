@@ -42,6 +42,15 @@ npx stockpile SHOP:TSE RY:TSE
 npx stockpile --json AAPL
 npx stockpile --financials NVDA
 npx stockpile --indices
+
+# subcommands (add --json for raw output)
+npx stockpile chart AAPL 1Y --candles
+npx stockpile price USD-CAD BTC-USD .INX:INDEXSP
+npx stockpile statements AAPL --annual
+npx stockpile news AAPL
+npx stockpile movers
+npx stockpile calendar ipo
+npx stockpile --help        # all commands
 ```
 
 ## API
@@ -178,6 +187,49 @@ Override with an explicit exchange. An explicit exchange is used as given: a sym
 await quote({ symbol: 'SAP', exchange: 'ETR' });  // Frankfurt
 await quote({ symbol: '7203', exchange: 'TYO' });  // Toyota on Tokyo
 ```
+
+## More endpoints
+
+Read-only calls to the endpoint the current Google Finance web app uses
+(`FinHubUi` batchexecute). The full map of what Google exposes, with request
+and response layouts, is in [docs/endpoints.md](docs/endpoints.md).
+
+Instruments can be stocks (`'AAPL'`, `'SHOP:TSE'`), ETFs and funds
+(`'SPY:NYSEARCA'`, `'VFIAX:MUTF'`), indices (`'.INX:INDEXSP'`), currencies
+(`'USD-CAD'`) and crypto (`'BTC-USD'`), or `{ symbol, exchange }` /
+`{ base, quote }`.
+
+| Function | Returns |
+|---|---|
+| `prices(instruments)` | Price snapshots for any mix of instruments, one request |
+| `resolve(symbol)` | Every exchange listing of a symbol, one request |
+| `chart(instrument, window?, { candles? })` / `charts([...])` | Price series for `1D 5D 1M 6M YTD 1Y 5Y MAX`, optional OHLC |
+| `profile(instrument)` | Description, CEO, HQ, sector/industry, key stats, ex-dividend date |
+| `statements(instrument)` | Quarterly and annual income statement, balance sheet, cash flow |
+| `analystRatings(instrument)` | Consensus, price targets, recent ratings |
+| `earnings(instrument)` | Reported and upcoming quarters with estimates and surprises |
+| `earningsDocuments(instrument)` | Latest earnings call slides, audio and transcript links |
+| `related(instrument)` | "People also search for" |
+| `insiderActivity(instrument)` | Insider (Form 4) and US Congress trades |
+| `news(instrument?)` / `headlines()` / `marketSummary()` | Instrument or market news, headline strip, AI summary |
+| `marketMovers()` | Gainers, losers, most active |
+| `markets()` | Indices by region, currencies, crypto, futures |
+| `sectors()` | Sector indices |
+| `earningsCalendar()` / `ipoCalendar()` / `economicCalendar()` | Calendars |
+
+```typescript
+import { chart, statements, prices } from 'stockpile';
+
+const s = await chart('AAPL', '1Y', { candles: true });
+const fin = await statements('NVDA');
+console.log(fin.annual[0].cashFlow.freeCashFlow);
+const [usdcad, btc] = await prices(['USD-CAD', 'BTC-USD']);
+```
+
+Google picks the market for movers, the earnings calendar and general news from
+the caller's IP country. Besides the codes above these functions can throw
+`AUTH_REQUIRED` (signed-in-only RPC), `RPC_ERROR` (Google rejected the call)
+and `INVALID_ARGUMENT` (e.g. an unknown chart window).
 
 ## Disclaimer
 

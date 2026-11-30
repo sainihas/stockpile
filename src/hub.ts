@@ -276,15 +276,39 @@ export async function insiderActivity(input: InstrumentInput, options?: HubOptio
 /**
  * News (kA4MVd). With an instrument: articles about it. Without: general
  * market news (localised by Google to the caller's country).
+ *
+ * Google's instrument feed (`[5,n,[T]]`) returns n articles tagged with the
+ * instrument's knowledge-graph id, interleaved with untagged general market
+ * stories. The same POST asks gCvqoe for the instrument's kgId, and only the
+ * articles tagged with it are returned; when none are (no kgId, or an
+ * instrument Google tags nothing for), the whole feed is returned as before.
  */
 export async function news(
   input?: InstrumentInput | null,
   options?: HubOptions & { limit?: number },
 ): Promise<NewsArticle[]> {
   const limit = options?.limit ?? 12;
-  const args = input ? [5, limit, [instrumentArg(toInstrumentRef(input))]] : [2, limit];
   // Google treats the count as a hint for the market list; enforce it here.
-  return parseNews(await callRpc("kA4MVd", args, options)).slice(0, limit);
+  if (!input) return parseNews(await callRpc("kA4MVd", [2, limit], options)).slice(0, limit);
+
+  const arg = instrumentArg(toInstrumentRef(input));
+  const [snap, feed] = await callRpcs(
+    [
+      { rpcId: "gCvqoe", args: [[arg], 1] },
+      { rpcId: "kA4MVd", args: [5, limit, [arg]] },
+    ],
+    options,
+  );
+  const articles = parseNews(unwrap(feed, "kA4MVd"));
+  const kgId = snap.status === null ? parseSnapshot(arr0(arr0(arr0(snap.data)[0])[0])[0])?.kgId : null;
+  const own = kgId
+    ? articles.filter((a) => a.kgIds.includes(kgId))
+    : articles.filter((a) => a.kgIds.some((k) => k !== ""));
+  return (own.length > 0 ? own : articles).slice(0, limit);
+}
+
+function arr0(v: unknown): unknown[] {
+  return Array.isArray(v) ? v : [];
 }
 
 /** Top market headlines strip (MlXU3e). */

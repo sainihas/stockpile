@@ -307,3 +307,40 @@ test("C16 with persistently failing tickers, batchQuote gives exactly the pre-ba
     } finally { unwrap(); server.restore(); }
   }), { numRuns: Math.min(RUNS, 100) });
 });
+
+test("C17 the built-in map is a guess: a mapped ticker with no data on its mapped exchange falls back; an explicit exchange never does", async () => {
+  const order = ["NASDAQ", "NYSE", "NYSEARCA", "TSE", "OTCMKTS"];
+  const mappedSym = fc.constantFrom("AAPL", "WMT", "UAL", "NET", "SNOW", "UBER", "JPM", "SPY", "RY", "ARKK");
+  await fc.assert(fc.asyncProperty(mappedSym, fc.uniqueArray(fc.constantFrom(...order), { maxLength: 3 }), async (sym, homes) => {
+    const mapped = resolveExchange(sym)!;
+    const elsewhere = homes.filter(h => h !== mapped);
+    const server = installFakeFinance(elsewhere.map(h => zq(sym, h, `${sym}@${h}`)));
+    try {
+      const want = order.find(o => elsewhere.includes(o));
+      const xh = () => server.calls.flatMap(c => (c.items ?? []).filter(i => i[0] === "xh8wxf").map(i => JSON.parse(i[1])[0][0][1].join(":")));
+
+      // batchQuote: one first-wave request, then fallback rounds that never retry the mapped exchange.
+      const b = await batchQuote([sym]);
+      assert.deepEqual(b.map(q => q.name), want ? [`${sym}@${want}`] : []);
+      assert.equal(xh().filter(k => k === `${sym}:${mapped}`).length, 1);
+
+      // quote(): mapped RPC, mapped page, then the same fallback; NO_DATA only when no exchange has it.
+      if (want) assert.equal((await quote(sym)).name, `${sym}@${want}`);
+      else await assert.rejects(quote(sym), (e: any) => e instanceof GFinanceError && e.code === "NO_DATA");
+
+      // An explicit exchange: one request, no fallback.
+      const before = server.calls.length;
+      assert.deepEqual(await batchQuote([{ symbol: sym, exchange: mapped }]), []);
+      await assert.rejects(quote({ symbol: sym, exchange: mapped }), (e: any) => e.code === "NO_DATA");
+      assert.equal(server.calls.length - before, 3, "batch RPC, quote RPC, quote page");
+    } finally { server.restore(); }
+  }), { numRuns: Math.min(RUNS, 100) });
+
+  // Orbi's report, before this fix: a stale entry (WMT was mapped to NYSE while Google lists it
+  // on NASDAQ) got no quote at all. Same shape with a listing that moves after the table was written:
+  const server = installFakeFinance([zq("WMT", "NYSE", "Walmart moved"), zq("JPM", "NYSE", "JPMorgan")]);
+  try {
+    assert.deepEqual((await batchQuote(["WMT", "JPM"])).map(q => q.name), ["Walmart moved", "JPMorgan"]);
+    assert.equal((await quote("wmt")).name, "Walmart moved");
+  } finally { server.restore(); }
+});

@@ -346,6 +346,20 @@ describe("instrument details", () => {
     assert.equal(s.annual[0].fiscalQuarter, null);
   });
 
+  test("statements report no gross profit for a bank, as financials() does (JPM)", async () => {
+    const s = await statements("JPM");
+    const q = s.quarterly[0];
+    assert.equal(q.fiscalYear, 2026);
+    assert.equal(q.fiscalQuarter, 3);
+    assert.equal(q.income.revenue, 47_429_000_000);
+    // Google has no cost of revenue for banks; its gross-profit slot (104) just repeats revenue.
+    assert.equal(q.income.costOfRevenue, null);
+    assert.equal(q.raw[104], q.income.revenue);
+    assert.equal(q.income.grossProfit, null);
+    assert.equal(s.annual[0].income.grossProfit, null);
+    assert.ok(q.income.netIncome! > 0);
+  });
+
   test("analyst ratings", async () => {
     const r = await analystRatings("AAPL");
     assert.equal(r.consensus, "Buy");
@@ -396,10 +410,55 @@ describe("instrument details", () => {
 describe("news", () => {
   test("instrument news", async () => {
     const n = await news("AAPL");
-    assert.deepEqual(seen[0].calls[0].args, [5, 12, [[null, ["AAPL", "NASDAQ"]]]]);
-    assert.equal(n.length, 2);
+    assert.equal(seen.length, 1, "one POST");
+    assert.deepEqual(seen[0].calls.map((c) => c.rpcId), ["gCvqoe", "kA4MVd"]);
+    assert.deepEqual(seen[0].calls[1].args, [5, 12, [[null, ["AAPL", "NASDAQ"]]]]);
+    // No AAPL snapshot fixture (gCvqoe answers status 5): the tagged article is kept, the
+    // untagged market story ("Why TSMC Stock Is Climbing Today…") is dropped.
+    assert.equal(n.length, 1);
     assert.ok(n[0].url.startsWith("https://") && n[0].title && n[0].publishedAt! > 1.7e9);
     assert.deepEqual(n[0].kgIds, ["/m/07zmbvf"]);
+  });
+
+  test("instrument news keeps only the instrument's own articles (NVDA, Orbi's report)", async () => {
+    const feed = FIXTURES.find((f) => f.rpcId === "kA4MVd" && JSON.stringify(f.args).includes("NVDA"))!;
+    const raw = (feed.data as any)[0] as any[];
+    // The recorded feed is what news() returned before: 19 articles, 7 of them untagged
+    // general market stories (Amazon, Broadcom, Western Digital…), 12 tagged NVIDIA.
+    assert.equal(raw.length, 19);
+    assert.equal(raw.filter((a) => !a[9]).length, 7);
+    const n = await news("NVDA");
+    assert.deepEqual(seen[0].calls.map((c) => [c.rpcId, c.args]), [
+      ["gCvqoe", [[[null, ["NVDA", "NASDAQ"]]], 1]],
+      ["kA4MVd", [5, 12, [[null, ["NVDA", "NASDAQ"]]]]],
+    ]);
+    assert.equal(n.length, 12);
+    assert.ok(n.every((a) => a.kgIds.includes("/m/07zllzd")));
+    // Google's order is kept.
+    const tagged = raw.filter((a) => a[9]?.includes("/m/07zllzd")).map((a) => a[1]);
+    assert.deepEqual(n.map((a) => a.title), tagged);
+    // limit still applies to the filtered list
+    respond = (calls) => fixtureResponder(calls.map((c) => (c.rpcId === "kA4MVd" ? { ...c, args: feed.args } : c)));
+    assert.equal((await news("NVDA", { limit: 3 })).length, 3);
+  });
+
+  test("instrument news falls back to the whole feed when nothing is tagged for the instrument", async () => {
+    // BTC-USD articles carry an empty kgId tag; the snapshot's kgId matches none of them.
+    const n = await news("BTC-USD");
+    assert.equal(n.length, 2);
+    assert.deepEqual(n.map((a) => a.kgIds), [[""], [""]]);
+    // A failed feed is still an error; a failed snapshot is not.
+    respond = (calls) => fixtureResponder(calls.map((c) => (c.rpcId === "kA4MVd" ? { ...c, args: ["missing"] } : c)));
+    await assert.rejects(news("NVDA"), errCode("RPC_ERROR"));
+  });
+
+  test("market news is one kA4MVd call", async () => {
+    respond = (calls) => {
+      assert.deepEqual(calls.map((c) => [c.rpcId, c.args]), [["kA4MVd", [2, 12]]]);
+      return fixtureResponder(calls);
+    };
+    await news().catch(() => undefined);
+    assert.equal(seen.length, 1);
   });
 
   test("headlines and AI market summary", async () => {

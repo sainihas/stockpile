@@ -10,19 +10,20 @@ here; **tested** = property-tested, no counterexample found (N = cases per `npm 
 **COUNTEREXAMPLE** = a failing input exists. Counterexample tests are marked `todo`: they run,
 fail, and are reported without failing the suite.
 
-Totals: 9 proven (E4, C2, C6 also property-tested), 24 tested, 13 counterexamples, of which 5 are fixed
+Totals: 9 proven (E4, C2, C6 also property-tested), 25 tested, 14 counterexamples, of which 5 are fixed
 on `claude/speed-prune` (I5b, I7, I11b, I15b, C4), 7 on `claude/fixes` (C5, C9, C10, C11, C12, I6b,
-I12b) and 1 remains open (I15c).
+I12b), 1 on `claude/followups` (C17) and 1 remains open (I15c).
 
 ## Exchange map (`src/exchanges.ts`)
 
 | ID | Invariant | Relied on by | Status |
 |---|---|---|---|
-| E1 | The NASDAQ/NYSE/NYSEARCA/TSE sets are pairwise disjoint (else the first set silently wins). | `resolveExchange`, the K/T/SHOP comment | proven (exhaustive over every literal, read from source) |
+| E1 | The NASDAQ/NYSE/NYSEARCA/BATS/TSE sets are pairwise disjoint (else the first set silently wins). | `resolveExchange`, the K/T/SHOP comment | proven (exhaustive over every literal, read from source) |
 | E2 | Every literal is upper-case and trimmed (else unreachable after `toUpperCase`). | `resolveExchange` | proven (exhaustive) |
 | E3 | Every listed symbol resolves to its set in any letter case. | `resolveTicker`, `quote`'s known/unknown split | proven (exhaustive) |
-| E4 | `resolveExchange` is total and returns one of the four exchanges or null. | all callers | tested (2,000) + proven structurally (four `Set.has` on `toUpperCase()`) |
+| E4 | `resolveExchange` is total and returns one of the five exchanges or null. | all callers | tested (2,000) + proven structurally (five `Set.has` on `toUpperCase()`) |
 | E5 | K, T, SHOP never resolve to TSE. | comment in source | proven (exhaustive) |
+| E8 | Entries match Google's listings as checked live on 2026-11-30 (one gCvqoe request per 40 symbols): 69 moved (e.g. NET, SNOW, UBER to NYSE; WMT, UAL to NASDAQ; ARKK, IEFA to a new BATS set), 23 no longer listed by Google removed (SQ, BK, ANSS, …). | `resolveTicker`, the hub's bare-symbol refs | tested (pins a sample of each kind) |
 | E6 | `FALLBACK_EXCHANGES` has no duplicates and starts with NASDAQ, the default guess `batchQuote` skips. | `quote`, `batchQuote` fallbacks | proven (constant) |
 | E7 | No symbol listed twice in one set. | hygiene | proven (exhaustive) |
 
@@ -63,9 +64,9 @@ I12b) and 1 remains open (I15c).
 | C2 | n tickers -> ceil(n/40) requests (and no more for explicit exchanges, see C5), <= 40 tickers each, unique indexes per request, every ticker once, symbols round-trip through the form encoding. | batching | tested (60, up to 130 arbitrary-unicode tickers) + proven structurally (`chunk` steps by 40; `idx++`) |
 | C3 | At most 10 requests in flight. | rate-limit safety | tested (900 tickers, 23 requests, jittered latency) |
 | <a id="c4"></a>C4 | After a RATE_LIMITED chunk, no new requests start. | rate-limit safety | **fixed in claude/speed-prune** (was COUNTEREXAMPLE): 1,200 tickers, first request 429: `batchQuote` rejects after 1 request, but the other 9 workers keep going and all 30 requests are sent. Impact: up to 29 extra requests into a 429. |
-| <a id="c5"></a>C5 | An explicit `{symbol, exchange}` is respected by `batchQuote`. | CLI `SYM:EXCH`, Orbi | **fixed in claude/fixes** (was COUNTEREXAMPLE): `batchQuote([{symbol:"AAA", exchange:"LON"}])` with AAA only on NASDAQ returned the NASDAQ quote, because the fallback check was `resolveExchange(symbol) === null`, not "exchange was guessed" as its comment says. Now only string inputs not in the built-in map fall back; an explicit exchange that has no data gives no quote (and no fallback requests), as `quote()` gives `NO_DATA`. |
+| <a id="c5"></a>C5 | An explicit `{symbol, exchange}` is respected by `batchQuote`. | CLI `SYM:EXCH`, Orbi | **fixed in claude/fixes** (was COUNTEREXAMPLE): `batchQuote([{symbol:"AAA", exchange:"LON"}])` with AAA only on NASDAQ returned the NASDAQ quote, because the fallback check was `resolveExchange(symbol) === null`, not "exchange was guessed" as its comment says. Now only string inputs fall back (since C17 also mapped ones); an explicit exchange that has no data gives no quote (and no fallback requests), as `quote()` gives `NO_DATA`. |
 | C6 | `quote(x)`, `quote(lower(x))` and `batchQuote([x])[0]` agree. | consumers | tested (100) + proven structurally (`resolveTicker` upper-cases first) |
-| C7 | Known ticker with no RPC data falls back to the page, else `NO_DATA`. | `quote` | tested |
+| C7 | Known ticker with no RPC data falls back to the page, then (C17) to the other exchanges, else `NO_DATA`. | `quote` | tested |
 | C8 | HTTP 429 -> RATE_LIMITED, other non-2xx -> HTTP_ERROR, fetch failure -> NETWORK_ERROR; `batchQuote` swallows non-429 chunk errors. | README error table | tested |
 | <a id="c9"></a>C9 | Every error thrown by the public API is a `GFinanceError` (README). | Orbi `instanceof GFinanceError` checks | **fixed in claude/fixes** (was COUNTEREXAMPLE): a body that errored mid-read made `quote`/`financials`/`indices` throw a plain `TypeError`. The body is now read inside `fetchWithTimeout`, which maps the failure to `NETWORK_ERROR`. |
 | <a id="c10"></a>C10 | `options.timeout` bounds the request. | README "Request timeout" | **fixed in claude/fixes** (was COUNTEREXAMPLE): the timer was cleared once headers arrived, so a stalled body was never aborted (`indices({timeout: 50})` still pending after 1 s). The timer now covers headers and body; a stall past it is `TIMEOUT`. |
@@ -75,3 +76,4 @@ I12b) and 1 remains open (I15c).
 | C14 | Batched fallbacks: every unknown ticker resolves to its first listing in `FALLBACK_EXCHANGES` order, with one round of requests per exchange. The results half also passes against the pre-batching code (300 cases), so batching changed request count, not answers. | `batchQuote` | tested (100) |
 | C15 | A non-429 failure of a batched fallback chunk costs only the tickers whose own request fails: the chunk is retried one request per ticker on the same exchange, and a 429 during the retry still stops with RATE_LIMITED. | `batchQuote` | tested (reviewer repros: a ticker that fails every request it is in, HTTP 500, gives `["Zqa Corp"]` as before, not `[]`; one 503 on the NYSE fallback keeps ZQA on NYSE, not TSE) |
 | C16 | With tickers whose every request fails, `batchQuote` returns exactly the pre-batching per-ticker answer (a model of the old code; also passes against it). | `batchQuote` | tested (100, up to 90 tickers) |
+| <a id="c17"></a>C17 | The built-in map is a guess: a string ticker that is mapped but has no data on its mapped exchange is looked up on the other `FALLBACK_EXCHANGES` like an unmapped one (never re-asking the mapped exchange); an explicit `{symbol, exchange}` still never falls back. | `quote`, `batchQuote`, Orbi | **fixed in claude/followups** (Orbi report): stale entries (WMT, UAL mapped to NYSE while Google lists NASDAQ) got no quote, because mapped tickers counted as explicit. |

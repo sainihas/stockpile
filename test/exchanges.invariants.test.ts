@@ -1,5 +1,5 @@
 /**
- * Exchange-map invariants. The four ticker sets are finite literals, so these
+ * Exchange-map invariants. The five ticker sets are finite literals, so these
  * are exhaustive checks (proofs over the whole domain), read from the source.
  */
 import { test } from "node:test";
@@ -21,9 +21,9 @@ function literalSets(): Record<string, string[]> {
 }
 
 const SETS = literalSets();
-const ORDER = ["NASDAQ", "NYSE", "NYSEARCA", "TSE"];
+const ORDER = ["NASDAQ", "NYSE", "NYSEARCA", "BATS", "TSE"];
 
-test("E1 the four exchange sets are exactly the ones resolveExchange checks, and are pairwise disjoint (exhaustive)", () => {
+test("E1 the five exchange sets are exactly the ones resolveExchange checks, and are pairwise disjoint (exhaustive)", () => {
   assert.deepEqual(Object.keys(SETS), ORDER);
   const owner = new Map<string, string>();
   const clashes: string[] = [];
@@ -64,7 +64,7 @@ test("E5 symbols the source says collide with US listings are not mapped to TSE"
 test("E6 FALLBACK_EXCHANGES has no duplicates and starts with the default guess, NASDAQ", () => {
   assert.equal(new Set(FALLBACK_EXCHANGES).size, FALLBACK_EXCHANGES.length);
   assert.equal(FALLBACK_EXCHANGES[0], "NASDAQ");
-  for (const ex of ORDER) assert.ok((FALLBACK_EXCHANGES as readonly string[]).includes(ex));
+  for (const ex of ORDER.filter((e) => e !== "BATS")) assert.ok((FALLBACK_EXCHANGES as readonly string[]).includes(ex));
 });
 
 test("E7 no symbol is listed twice within one set (exhaustive)", () => {
@@ -72,4 +72,19 @@ test("E7 no symbol is listed twice within one set (exhaustive)", () => {
     const dupes = SETS[ex].filter((s, i, a) => a.indexOf(s) !== i);
     assert.deepEqual(dupes, [], ex);
   }
+});
+
+// Every entry was checked live on 2026-11-30 with one gCvqoe request per 40
+// symbols (see the comment in src/exchanges.ts). These pin the corrections.
+test("E8 entries Google lists elsewhere are mapped to Google's listing; dropped listings are unmapped", () => {
+  const expect: Record<string, string | null> = {
+    NET: "NYSE", SNOW: "NYSE", UBER: "NYSE", KHC: "NYSE", AZN: "NYSE", FITB: "NYSE",
+    WMT: "NASDAQ", UAL: "NASDAQ", HON: "NASDAQ", GM: "NASDAQ", CSX: "NASDAQ", CEG: "NASDAQ",
+    IEF: "NASDAQ", SHY: "NASDAQ", EMB: "NASDAQ",
+    ARKK: "BATS", IEFA: "BATS", INDA: "BATS", FBTC: "BATS",
+    // gone from Google under these symbols (acquired, delisted or renamed)
+    SQ: null, BK: null, ANSS: null, SPLK: null, WBA: null, DFS: null, HES: null, K: null,
+    GPS: null, ABC: null, SPLG: null, HSE: null, TFI: null,
+  };
+  for (const [sym, ex] of Object.entries(expect)) assert.equal(resolveExchange(sym), ex, sym);
 });

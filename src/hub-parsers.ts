@@ -704,6 +704,7 @@ export function parseStatementPeriod(
 ): StatementPeriod {
   const v = jspb(values);
   const n = (i: number) => num(v[i]);
+  const costOfRevenue = n(7) ?? n(105);
   return {
     fiscalYear,
     fiscalQuarter,
@@ -711,8 +712,10 @@ export function parseStatementPeriod(
     currency: str(v[16]),
     income: {
       revenue: n(0),
-      costOfRevenue: n(7) ?? n(105),
-      grossProfit: n(104),
+      costOfRevenue,
+      // Without a cost of revenue (banks) Google's slot 104 just repeats
+      // revenue; report no gross profit, as financials() does.
+      grossProfit: costOfRevenue === null ? null : n(104),
       researchAndDevelopment: n(39),
       sellingGeneralAdministrative: n(40),
       operatingExpense: n(38),

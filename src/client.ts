@@ -339,10 +339,11 @@ export async function quote(
   options?: QuoteOptions,
 ): Promise<Quote> {
   const resolved = resolveTicker(ticker);
-  const isKnown = typeof ticker !== "string" || resolveExchange(resolved.symbol) !== null;
+  const explicit = typeof ticker !== "string";
+  const mapped = !explicit && resolveExchange(resolved.symbol) !== null;
 
-  // Use RPC for known tickers (more data, including after-hours)
-  if (isKnown) {
+  // An explicit or mapped exchange: RPC first (more data, including after-hours), then the page.
+  if (explicit || mapped) {
     const results = await executeRpcBatch([resolved], options);
     const q = results.get(tickerKey(resolved));
     if (q) return q;
@@ -351,6 +352,12 @@ export async function quote(
     const pageQ = await fetchQuotePage(resolved, options);
     if (pageQ) return pageQ;
 
+    // The built-in map is only a guess (listings move); an explicit exchange is not.
+    if (explicit) throw new GFinanceError(`No data returned for ${resolved.symbol}`, "NO_DATA");
+    const failures: unknown[] = [];
+    const [found] = await searchFallbackExchanges([resolved], true, options, failures);
+    if (found) return found;
+    if (failures.length > 0) throw failures[0];
     throw new GFinanceError(`No data returned for ${resolved.symbol}`, "NO_DATA");
   }
 
@@ -394,10 +401,10 @@ export async function batchQuote(
   const merged = await fetchChunked(resolved, options);
   const quotes = resolved.map(t => merged.get(tickerKey(t)));
 
-  // Tickers not found whose exchange was guessed (a string not in the
-  // built-in map): try the fallback exchanges, batched per exchange. An
-  // explicit exchange is never re-resolved, as in quote().
-  const missing = tickers.flatMap((t, i) => (!quotes[i] && typeof t === "string" && resolveExchange(resolved[i].symbol) === null ? [i] : []));
+  // Tickers not found whose exchange was guessed (any string: the built-in
+  // map is a guess too, and listings move): try the other fallback exchanges,
+  // batched per exchange. An explicit exchange is never re-resolved, as in quote().
+  const missing = tickers.flatMap((t, i) => (!quotes[i] && typeof t === "string" ? [i] : []));
   if (missing.length > 0) {
     const found = await searchFallbackExchanges(missing.map(i => resolved[i]), true, options);
     missing.forEach((i, j) => { quotes[i] = found[j]; });

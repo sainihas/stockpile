@@ -34,7 +34,9 @@ Notes:
 - **Gross profit** equals Google's own gross-profit slot (104 in the full
   106-slot vector `statements()` reads) for Apple, Chevron and J&J. For banks
   Google has no cost of revenue (slot 7 is null) and its slot 104 just repeats
-  revenue; `grossProfit` is `null` there.
+  revenue; `grossProfit` is `null` there, in `financials()` and in
+  `statements()` (which reported revenue as gross profit for banks before
+  `claude/followups`).
 - **Free cash flow** is Google's figure (S&P Capital IQ levered FCF), the
   number Google Finance shows. It is not operating cash flow minus capex:
   Apple FY2024 110,846M against 118,254M − 9,447M = 108,807M; J&J FY2024

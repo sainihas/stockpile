@@ -288,7 +288,10 @@ when called with the old args `[[T]]`). Verified against Apple's fiscal Q2 2025
 
 The old `financials()` mapped six of these slots wrongly (P/E from idx 3,
 gross profit from idx 7, equity from idx 24, FCF from idx 28, both margins from
-35/36); #6 corrected it on `main`. `statements()` exposes the full map above.
+35/36); #6 corrected it on `main`. `statements()` exposes the full map above,
+except that `grossProfit` is `null` when there is no cost of revenue (slots 7
+and 105 empty, as for banks): slot 104 then just repeats revenue (JPM Q3 2026:
+47,429M in both), and `financials()` reports `null` there too.
 
 ### 3.5 Analyst ratings (YTM9q)
 
@@ -311,6 +314,16 @@ RmdyKd row: `[[sym,exch], [y,m,d], "Q4 2026 Earnings Announcement", earningsRow,
 kA4MVd `data` = `[[article…], kind]`; article: 0 URL, 1 title, 2 source,
 3 thumbnail, 4 published (s), 7 favicon, 9 `[kgIds]`, 10 cluster id, 12/13
 thumbnail size, 16 snippet. Kinds: 5 instrument news, 2 general news, 9 empty.
+
+Kind 5 is not purely about the instrument: for `[5,n,[T]]` Google returns n
+articles tagged (field 9) with the instrument's kgId, the one `gCvqoe` reports,
+interleaved with about seven untagged general market stories (NVDA on
+2026-11-30: 19 articles, 12 tagged `/m/07zllzd`, 7 untagged; n=30 gave 23
+tagged + 7 untagged). The count tops out near 23 tagged. Other first arguments
+(1, 3, 6, 7) return mostly general news, 4 and 0 fail with status 13, and
+extra trailing arguments change only the interleaving. `news(instrument)` asks
+`gCvqoe` for the kgId in the same POST and keeps the tagged articles; pairs
+(BTC-USD) come back tagged `""`, so they keep the whole feed.
 
 MlXU3e `data[0][i]` = `[title, snippet, [ts], snippet, url, source, favicon, 0, ""]`.
 HacE5d `data[0][i]` = `[headline, summary, [[url, title, source, …], …]]`.

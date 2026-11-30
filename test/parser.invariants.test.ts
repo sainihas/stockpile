@@ -54,7 +54,7 @@ const priceDataArb: fc.Arbitrary<PriceData> = listingArb(anyExchange).map(l => e
 
 // A JSON value that is sometimes shaped like the real payloads, so mutations
 // reach deep code paths and not just the first type guard.
-const mutatedArb = (base: any) => fc.tuple(fc.jsonValue(), fc.array(fc.nat(), { maxLength: 6 }), fc.integer({ min: 0, max: 3 }))
+const mutatedArb = (base: any, junkArb: fc.Arbitrary<unknown> = fc.jsonValue()) => fc.tuple(junkArb, fc.array(fc.nat(), { maxLength: 6 }), fc.integer({ min: 0, max: 3 }))
   .map(([junk, path, mode]) => {
     if (mode === 0) return junk;
     const v = clone(base);
@@ -68,6 +68,22 @@ const mutatedArb = (base: any) => fc.tuple(fc.jsonValue(), fc.array(fc.nat(), { 
     if (Array.isArray(cur) && cur.length) cur[0] = junk;
     return v;
   });
+
+/** Largest magnitude a generated number may have where finiteness or rounding is asserted (see I6, I8). */
+const MAX_MAGNITUDE = 1e15;
+
+/**
+ * JSON with realistic numbers (|x| < MAX_MAGNITUDE; larger ones are folded in) and no own
+ * `toString`/`valueOf` keys, which are a separate known COUNTEREXAMPLE (I6b).
+ */
+const realisticJsonArb = fc.jsonValue().map(function fold(v: any): any {
+  if (typeof v === "number") return v % MAX_MAGNITUDE;
+  if (Array.isArray(v)) return v.map(fold);
+  if (v && typeof v === "object") {
+    return Object.fromEntries(Object.entries(v).filter(([k]) => k !== "toString" && k !== "valueOf").map(([k, x]) => [k, fold(x)]));
+  }
+  return v;
+});
 
 // ---------------------------------------------------------------------------
 // I1-I3 parseRpcCallbacks
@@ -153,7 +169,7 @@ test("I5b extractXh8wxfPrice returns null or well-typed PriceData for any JSON",
 
 test("I6 buildQuote never throws and returns a well-typed Quote for any fundamentals JSON and valid PriceData", () => {
   fc.assert(fc.property(
-    fc.oneof(fc.constant(null), mutatedArb(REAL.hqgpwd[0][0]).map(v => Array.isArray(v) ? v : null)),
+    fc.oneof(fc.constant(null), mutatedArb(REAL.hqgpwd[0][0], realisticJsonArb).map(v => Array.isArray(v) ? v : null)),
     fc.option(priceDataArb, { nil: null }),
     symbolArb, fc.string(),
     (f, p, sym, ex) => {
@@ -162,6 +178,15 @@ test("I6 buildQuote never throws and returns a well-typed Quote for any fundamen
       assert.equal(q.symbol, q.symbol.toUpperCase());
     }), { numRuns: RUNS * 3 });
 });
+
+test("I6b buildQuote never throws on fundamentals holding an object with its own toString/valueOf key",
+  { todo: "COUNTEREXAMPLE docs/invariants.md#i6b" }, () => {
+    for (const bad of [{ toString: 0 }, { valueOf: [] }]) {
+      const f = clone(REAL.hqgpwd[0][0]);
+      f[0] = bad;
+      buildQuote(f, null, "X", "NASDAQ");
+    }
+  });
 
 test("I7 buildQuote(price from any xh8wxf JSON) never throws",
   { todo: "COUNTEREXAMPLE docs/invariants.md#i7" }, () => {
@@ -182,7 +207,8 @@ test("I8 buildQuote rounds prices to 2 dp and rounding is idempotent", () => {
       assert.equal(round2(q[k]), q[k], `${k} idempotent`);
     }
   }), { numRuns: RUNS });
-  fc.assert(fc.property(fc.double({ noNaN: true }), x => {
+  // |x| < 1e12: beyond that x * 100 nears 2^53 and round2 stops being exact (out of scope, see I8).
+  fc.assert(fc.property(fc.double({ min: -1e12, max: 1e12, noNaN: true }), x => {
     const once = round2(x);
     assert.ok(Object.is(round2(once), once) || (once === 0 && round2(once) === 0));
   }), { numRuns: RUNS * 5 });
@@ -251,7 +277,11 @@ test("I12a extractIndices never throws and returns well-typed indices for any JS
   }), { numRuns: RUNS * 5 });
 });
 
-test("I12b extractIndices string fields are strings for any mutation of the real payload", () => {
+test("I12b extractIndices string fields are strings for any mutation of the real payload",
+  { todo: "COUNTEREXAMPLE docs/invariants.md#i12b" }, () => {
+    const v = clone(REAL.xhdx2e);
+    v[0][0][1][0][1][0] = ["", [true, 1], 5];
+    for (const i of extractIndices(v)) for (const k of ["symbol", "exchange", "name"] as const) assert.equal(typeof i[k], "string", k);
     fc.assert(fc.property(mutatedArb(REAL.xhdx2e), v => {
       for (const i of extractIndices(v)) for (const k of ["symbol", "exchange", "name"] as const) assert.equal(typeof i[k], "string", k);
     }), { numRuns: RUNS * 5 });

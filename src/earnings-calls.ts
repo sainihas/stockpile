@@ -32,8 +32,13 @@ import type {
 
 const UA =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-/** Largest Quartr file accepted (real ones are about 1.2 MB). */
-const MAX_FILE_BYTES = 64 * 1024 * 1024;
+/**
+ * Largest decompressed Quartr files accepted. Real ones: transcript JSON
+ * about 1.2 MB, live JSONL 0.4-0.6 MB.
+ */
+export const MAX_TRANSCRIPT_JSON_BYTES = 8 * 1024 * 1024;
+export const MAX_LIVE_JSONL_BYTES = 4 * 1024 * 1024;
+const MAX_HOPS = 3;
 
 function label(ref: InstrumentRef): string {
   return ref.exchange !== null ? `${ref.symbol}:${ref.exchange}` : `${ref.symbol}-${ref.quote}`;
@@ -84,21 +89,77 @@ export function isQuartrUrl(u: string | null | undefined): u is string {
   }
 }
 
-async function fetchFile(url: string, options: TranscriptOptions): Promise<string> {
-  return fetchWithTimeout(
-    url,
-    { method: "GET", headers: { "user-agent": options.userAgent ?? UA, accept: "application/json, text/plain, */*" } },
-    options.fileTimeout ?? 30_000,
-    async (res) => {
-      if (res.status === 429) throw new GFinanceError("Rate limited by files.quartr.com (HTTP 429)", "RATE_LIMITED");
-      if (!res.ok) throw new GFinanceError(`HTTP ${res.status} for ${new URL(url).pathname}`, "HTTP_ERROR");
-      const len = Number(res.headers.get("content-length"));
-      if (Number.isFinite(len) && len > MAX_FILE_BYTES) throw new GFinanceError(`Transcript file too large (${len} bytes)`, "HTTP_ERROR");
-      const body = await res.text();
-      if (body.length > MAX_FILE_BYTES) throw new GFinanceError("Transcript file too large", "HTTP_ERROR");
-      return body;
-    },
-  );
+/** Read a body as text, aborting once more than `max` decompressed bytes arrive. */
+async function readCapped(res: Response, max: number): Promise<string> {
+  const tooLarge = () => new GFinanceError(`Transcript file larger than ${max} bytes`, "FILE_TOO_LARGE");
+  const reader = res.body?.getReader();
+  if (!reader) {
+    // Runtimes without a body stream: nothing to cap while reading.
+    const t = await res.text();
+    if (t.length > max) throw tooLarge();
+    return t;
+  }
+  const decoder = new TextDecoder();
+  const parts: string[] = [];
+  let bytes = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    bytes += value.byteLength;
+    if (bytes > max) {
+      await reader.cancel().catch(() => {});
+      throw tooLarge();
+    }
+    parts.push(decoder.decode(value, { stream: true }));
+  }
+  parts.push(decoder.decode());
+  return parts.join("");
+}
+
+/**
+ * GET a Quartr file. Redirects are followed by hand, at most MAX_HOPS, and
+ * only to https *.quartr.com; the body is streamed under a decompressed byte
+ * cap (Quartr sends gzip with no content-length).
+ */
+async function fetchFile(url: string, options: TranscriptOptions, maxBytes: number): Promise<string> {
+  let current = url;
+  for (let hop = 0; hop <= MAX_HOPS; hop++) {
+    const r = await fetchWithTimeout(
+      current,
+      {
+        method: "GET",
+        redirect: "manual",
+        headers: { "user-agent": options.userAgent ?? UA, accept: "application/json, text/plain, */*" },
+      },
+      options.fileTimeout ?? 30_000,
+      async (res): Promise<{ next: string } | { body: string }> => {
+        if (res.status >= 300 && res.status < 400) {
+          const loc = res.headers.get("location");
+          let next: string | null = null;
+          try {
+            next = loc ? new URL(loc, current).toString() : null;
+          } catch {
+            next = null;
+          }
+          await res.body?.cancel().catch(() => {});
+          if (!isQuartrUrl(next)) throw new GFinanceError(`Refused redirect away from files.quartr.com (HTTP ${res.status})`, "HTTP_ERROR");
+          return { next };
+        }
+        if (res.type === "opaqueredirect") throw new GFinanceError("Refused an unreadable redirect", "HTTP_ERROR");
+        if (res.status === 429) throw new GFinanceError("Rate limited by files.quartr.com (HTTP 429)", "RATE_LIMITED");
+        if (!res.ok) throw new GFinanceError(`HTTP ${res.status} for ${new URL(current).pathname}`, "HTTP_ERROR");
+        const len = Number(res.headers.get("content-length"));
+        if (Number.isFinite(len) && len > maxBytes) {
+          await res.body?.cancel().catch(() => {});
+          throw new GFinanceError(`Transcript file larger than ${maxBytes} bytes`, "FILE_TOO_LARGE");
+        }
+        return { body: await readCapped(res, maxBytes) };
+      },
+    );
+    if ("body" in r) return r.body;
+    current = r.next;
+  }
+  throw new GFinanceError(`More than ${MAX_HOPS} redirects`, "HTTP_ERROR");
 }
 
 // ---------------------------------------------------------------------------
@@ -209,7 +270,7 @@ export async function earningsTranscript(input: InstrumentInput, options: Transc
     } else {
       let body: string;
       try {
-        body = await fetchFile(a.url!, options);
+        body = await fetchFile(a.url!, options, a.source === "quartr-json" ? MAX_TRANSCRIPT_JSON_BYTES : MAX_LIVE_JSONL_BYTES);
       } catch (err) {
         if (err instanceof GFinanceError && err.code === "RATE_LIMITED") throw err;
         lastError = err;

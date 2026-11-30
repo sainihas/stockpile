@@ -249,6 +249,8 @@ export async function runCommand(argv: string[]): Promise<number> {
         // Two POSTs, one after the other; either part may be missing.
         const settle = async <T,>(p: () => Promise<T>) => p().then((v) => ({ v, e: null }), (e: unknown) => ({ v: null, e }));
         const h = await settle<EarningsCallHighlights>(() => earningsCallHighlights(sym));
+        // Stop after a 429: a second request would only add to it.
+        if (h.e instanceof GFinanceError && h.e.code === "RATE_LIMITED") throw h.e;
         const q = await settle<EarningsCallQuestions>(() => earningsCallQuestions(sym));
         if (!h.v && !q.v) throw h.e;
         out({ highlights: h.v, questions: q.v }, () => {

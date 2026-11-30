@@ -273,6 +273,9 @@ console.log(calls[0].files?.slidesUrl);
   (`coldRetry: false` turns that off).
 - Throws `NO_DATA` when there is no transcript (ETFs, funds, an unknown
   quarter) and `INVALID_ARGUMENT` for a malformed quarter.
+- Quartr files are fetched only from https `*.quartr.com`, redirects
+  included (at most 3), and read under a cap of 8 MB (transcript JSON) or
+  4 MB (live file) after decompression; a larger file is `FILE_TOO_LARGE`.
 
 CLI: `stockpile calls AAPL`, `stockpile transcript AAPL [2025Q3] [--source=quartr-json]`,
 `stockpile call-highlights AAPL`; add `--json` for the structured result.

@@ -415,6 +415,10 @@ payload. A warm instrument with no calls answers `[[]]` (`wKsYyb`) or `[]`
 | `transcriptJson` | 1.14 MB, 1.2 s | 1.05 MB, 1.1 s | `{version, event_id, company_id, transcript: {text, number_of_speakers, paragraphs: [{text, start, end, speaker, sentences: [{text, start, end, words: [{word, punctuated_word, start, end, confidence}]}]}]}}` |
 | `liveTranscriptJsonl` | 550 KB, 0.6 s, format 1.6 | 415 KB, 0.7 s, format 1.4 | `{"type":"start",…}`, then one word per line `{"s","e","p":paragraph,"t":word,"S":speaker}`, then `{"type":"end",…}` |
 
+- Both answer 200 directly, gzip-encoded and chunked with no
+  `content-length`. The library follows redirects by hand (at most 3, only to
+  https `*.quartr.com`) and streams the body under a decompressed cap of 8 MB
+  (JSON) or 4 MB (JSONL), failing with `FILE_TOO_LARGE` past it.
 - Speakers in both files are numbers only (no names).
 - Live format 1.6 adds `{"type":"section","name":"predicted-pre-call"|"predicted-speech"|"predicted-qna","s"|"e":sec}`
   markers. They arrive after the words they cover, so sections are assigned

@@ -18,7 +18,7 @@ import {
   parseQuarter,
 } from "../src/index.js";
 import * as P from "../src/earnings-parsers.js";
-import { isQuartrUrl } from "../src/earnings-calls.js";
+import { isQuartrUrl, MAX_LIVE_JSONL_BYTES, MAX_TRANSCRIPT_JSON_BYTES } from "../src/earnings-calls.js";
 
 const DIR = new URL("../../test/fixtures/earnings/", import.meta.url);
 const read = (f: string) => readFileSync(new URL(f, DIR), "utf8");
@@ -54,6 +54,8 @@ let files: string[] = [];
 /** Override for one RPC: return the payload (or `undefined` to use the fixture). */
 let rpcOverride: ((c: Call, post: number) => unknown) | null = null;
 let fileResponder: (url: string) => Response;
+/** Replace the whole batchexecute reply (e.g. a 429). */
+let postResponder: ((post: number) => Response | null) | null = null;
 const realFetch = globalThis.fetch;
 
 function envelope(entries: unknown[][]): string {
@@ -76,6 +78,7 @@ beforeEach(() => {
   files = [];
   rpcOverride = null;
   fileResponder = defaultFiles;
+  postResponder = null;
   globalThis.fetch = (async (input: any, init?: RequestInit) => {
     const url = String(input);
     if (url.startsWith("https://www.google.com/finance/_/FinHubUi/data/batchexecute")) {
@@ -83,6 +86,8 @@ beforeEach(() => {
       const freq = JSON.parse(decodeURIComponent(body.slice(6)));
       const calls: Call[] = (freq[0] as any[]).map((c) => ({ rpcId: c[0], args: JSON.parse(c[1]), index: c[3] }));
       posts.push(calls);
+      const whole = postResponder?.(posts.length);
+      if (whole) return whole;
       const entries = calls.map((c) => {
         const o = rpcOverride?.(c, posts.length);
         const data = o !== undefined ? o : FIXTURES.find((f) => key(f.rpcId, f.args) === key(c.rpcId, c.args))?.data;
@@ -94,6 +99,7 @@ beforeEach(() => {
     }
     files.push(url);
     assert.equal(init?.method, "GET");
+    assert.equal(init?.redirect, "manual", "redirects are checked by hand");
     assert.ok(!(init?.headers as any)?.cookie, "no cookies to Quartr");
     return fileResponder(url);
   }) as typeof fetch;
@@ -262,6 +268,87 @@ describe("earningsTranscript", () => {
     fileResponder = () => new Response("slow down", { status: 429 });
     await assert.rejects(earningsTranscript("AAPL", { ...fast, quarter: "2024Q1" }), errCode("RATE_LIMITED"));
     assert.equal(files.length, 1, "no second file after a 429");
+  });
+
+  test("redirects: followed only to https quartr.com, at most 3 hops", async () => {
+    const hop = (to: string) => new Response(null, { status: 302, headers: { location: to } });
+    // two hops on Quartr (one relative), then the file
+    fileResponder = (url) =>
+      url === Q2024.json ? hop("https://cdn.quartr.com/a.json") : url === "https://cdn.quartr.com/a.json" ? hop("/b.json") : url === "https://cdn.quartr.com/b.json" ? new Response(read("quartr-aapl-2024q1.json")) : defaultFiles(url);
+    const t = await earningsTranscript("AAPL", { ...fast, quarter: "2024Q1", source: "quartr-json" });
+    assert.equal(t.source, "quartr-json");
+    assert.deepEqual(files, [Q2024.json, "https://cdn.quartr.com/a.json", "https://cdn.quartr.com/b.json"]);
+
+    // away from Quartr: refused, the target is never requested
+    for (const to of ["http://files.quartr.com/x.json", "https://evil.example/x.json", "https://169.254.169.254/", "https://files.quartr.com.evil.example/"]) {
+      files = [];
+      fileResponder = (url) => (url === Q2024.json ? hop(to) : new Response("{}"));
+      await assert.rejects(earningsTranscript("AAPL", { ...fast, quarter: "2024Q1", source: "quartr-json" }), errCode("HTTP_ERROR"), to);
+      assert.deepEqual(files, [Q2024.json], to);
+    }
+    // a 3xx without Location
+    files = [];
+    fileResponder = () => new Response(null, { status: 301 });
+    await assert.rejects(earningsTranscript("AAPL", { ...fast, quarter: "2024Q1", source: "quartr-json" }), errCode("HTTP_ERROR"));
+
+    // a redirect loop stops after 3 hops
+    files = [];
+    let n = 0;
+    fileResponder = () => hop(`https://files.quartr.com/loop${++n}`);
+    await assert.rejects(earningsTranscript("AAPL", { ...fast, quarter: "2024Q1", source: "quartr-json" }), errCode("HTTP_ERROR"));
+    assert.equal(files.length, 4, "the first request and three redirects");
+
+    // a refused redirect on the finished file still lets auto fall back to the live file
+    files = [];
+    fileResponder = (url) => (url === Q2024.json ? hop("https://evil.example/") : defaultFiles(url));
+    assert.equal((await earningsTranscript("AAPL", { ...fast, quarter: "2024Q1" })).source, "quartr-live");
+  });
+
+  test("size cap: the decompressed body is streamed and cut off", async () => {
+    // endless gzip-like chunked body with no content-length
+    let pulled = 0;
+    const endless = () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          pull(c) {
+            pulled++;
+            c.enqueue(new Uint8Array(256 * 1024).fill(32));
+          },
+        }),
+      );
+    fileResponder = (url) => (url === Q2024.json ? endless() : defaultFiles(url));
+    await assert.rejects(earningsTranscript("AAPL", { ...fast, quarter: "2024Q1", source: "quartr-json" }), errCode("FILE_TOO_LARGE"));
+    assert.ok(pulled <= MAX_TRANSCRIPT_JSON_BYTES / (256 * 1024) + 3, `read ${pulled} chunks`);
+
+    pulled = 0;
+    fileResponder = (url) => (url === Q2024.live ? endless() : new Response("x", { status: 404 }));
+    await assert.rejects(earningsTranscript("AAPL", { ...fast, quarter: "2024Q1", source: "quartr-live" }), errCode("FILE_TOO_LARGE"));
+    assert.ok(pulled <= MAX_LIVE_JSONL_BYTES / (256 * 1024) + 3, `read ${pulled} chunks`);
+
+    // a declared length over the cap is refused before reading
+    fileResponder = () => new Response("{}", { headers: { "content-length": String(MAX_TRANSCRIPT_JSON_BYTES + 1) } });
+    await assert.rejects(earningsTranscript("AAPL", { ...fast, quarter: "2024Q1", source: "quartr-json" }), errCode("FILE_TOO_LARGE"));
+
+    // auto mode: an oversized finished file falls back to the live file
+    fileResponder = (url) => (url === Q2024.json ? endless() : defaultFiles(url));
+    assert.equal((await earningsTranscript("AAPL", { ...fast, quarter: "2024Q1" })).source, "quartr-live");
+
+    // multi-byte text split across chunks decodes intact
+    const json = read("quartr-aapl-2024q1.json").replaceAll("Good day", "Good dáy ✓");
+    const bytes = new TextEncoder().encode(json);
+    fileResponder = (url) =>
+      url === Q2024.json
+        ? new Response(
+            new ReadableStream<Uint8Array>({
+              start(c) {
+                for (let i = 0; i < bytes.length; i += 7) c.enqueue(bytes.slice(i, i + 7));
+                c.close();
+              },
+            }),
+          )
+        : defaultFiles(url);
+    const t = await earningsTranscript("AAPL", { ...fast, quarter: "2024Q1", source: "quartr-json" });
+    assert.match(t.turns[0].text, /^Good dáy ✓/);
   });
 
   test("unparseable finished file falls through to the live file", async () => {
@@ -470,6 +557,15 @@ describe("cli", () => {
     const h = JSON.parse(r.out);
     assert.equal(h.highlights.highlights.length, 3);
     assert.equal(h.questions.suggestedQuestions.length, 2);
+
+    // a 429 on the first request stops the command before the second
+    posts = [];
+    postResponder = () => new Response("", { status: 429 });
+    r = await capture(() => runCommand(["call-highlights", "AAPL"]));
+    assert.equal(r.code, 1);
+    assert.match(r.out, /RATE_LIMITED/);
+    assert.equal(posts.length, 1);
+    postResponder = null;
 
     r = await capture(() => runCommand(["transcript", "AAPL", "Q9"]));
     assert.equal(r.code, 1);

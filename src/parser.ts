@@ -368,11 +368,13 @@ export function buildQuoteFromRpc(data: any[], symbol: string, exchange: string)
 /**
  * Extract quarterly financials from Pr8h2e RPC response.
  *
- * Each quarter: [year, quarter_num, [current_period], [prior_year_period]]
- * Per-period indices:
- *   [0] revenue    [1] net_income   [2] EPS         [3] PE
- *   [4] op_income  [7] gross_profit [23] total_assets [24] total_equity
- *  [27] shares_out [28] FCF        [35] profit_margin [36] op_margin
+ * Each quarter: [year, quarter_num, [current_period], [prior_year_period]].
+ * Per-period slots read here (full map: docs/financials.md):
+ *   [0] revenue   [1] net income   [2] diluted EPS   [3] net profit margin %
+ *   [4] operating income   [7] cost of revenue   [23] total assets
+ *  [25] total equity   [27] shares outstanding   [31] free cash flow
+ * grossProfit and operatingMargin are derived from these slots; peRatio is
+ * always null (P/E needs a share price, which statements do not carry).
  */
 export function extractFinancials(data: any): QuarterlyFinancial[] {
   const results: QuarterlyFinancial[] = [];
@@ -385,21 +387,24 @@ export function extractFinancials(data: any): QuarterlyFinancial[] {
     const prior = q[3];
     if (!cur) continue;
 
+    const revenue = numOrNull(cur[0]);
+    const operatingIncome = numOrNull(cur[4]);
+    const costOfRevenue = numOrNull(cur[7]);
     results.push({
       year: q[0],
       quarter: q[1],
-      revenue: numOrNull(cur[0]),
+      revenue,
       netIncome: numOrNull(cur[1]),
       eps: numOrNull(cur[2]),
-      peRatio: numOrNull(cur[3]),
-      operatingIncome: numOrNull(cur[4]),
-      grossProfit: numOrNull(cur[7]),
+      peRatio: null,
+      operatingIncome,
+      grossProfit: revenue !== null && costOfRevenue !== null ? revenue - costOfRevenue : null,
       totalAssets: numOrNull(cur[23]),
-      totalEquity: numOrNull(cur[24]),
+      totalEquity: numOrNull(cur[25]),
       sharesOutstanding: numOrNull(cur[27]),
-      fcf: numOrNull(cur[28]),
-      profitMargin: numOrNull(cur[35]),
-      operatingMargin: numOrNull(cur[36]),
+      fcf: numOrNull(cur[31]),
+      profitMargin: numOrNull(cur[3]),
+      operatingMargin: revenue !== null && revenue !== 0 && operatingIncome !== null ? (operatingIncome / revenue) * 100 : null,
       priorYear: prior
         ? {
             revenue: numOrNull(prior[0]),

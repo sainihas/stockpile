@@ -47,19 +47,28 @@ export interface HQLocation {
  * Quarterly financial data from Google Finance.
  */
 export interface QuarterlyFinancial {
+  /** Fiscal year and quarter (Apple's quarter ending 2025-03-29 is 2025 Q2). */
   year: number;
   quarter: number;
+  /** Total revenue (Google's figure; banks: net revenue less credit provisions). */
   revenue: number | null;
   netIncome: number | null;
+  /** Diluted EPS. */
   eps: number | null;
+  /** Always null: P/E needs a share price, which statements do not carry. Use quote().peRatio. Kept for compatibility. */
   peRatio: number | null;
   operatingIncome: number | null;
+  /** revenue - cost of revenue; null when Google has no cost of revenue (banks). */
   grossProfit: number | null;
   totalAssets: number | null;
+  /** Total equity, including noncontrolling interests. */
   totalEquity: number | null;
   sharesOutstanding: number | null;
+  /** Google's (levered) free cash flow; not operating cash flow minus capex. Null for banks. */
   fcf: number | null;
+  /** Net profit margin, percent (25.99 = 25.99%). */
   profitMargin: number | null;
+  /** operatingIncome / revenue, percent. */
   operatingMargin: number | null;
   priorYear: {
     revenue: number | null;

@@ -126,6 +126,8 @@ export interface FakeOptions {
   status?: (callNo: number) => number;
   /** Page HTML for GET /finance/quote/SYM:EXCH, or null for 404. */
   page?: (symbol: string, exchange: string) => string | null;
+  /** Pr8h2e payload to answer with instead of the recorded AAPL one. */
+  pr8h2e?: unknown;
 }
 
 export function installFakeFinance(listings: Listing[], opts: FakeOptions = {}): FakeServer {
@@ -170,7 +172,7 @@ export function installFakeFinance(listings: Listing[], opts: FakeOptions = {}):
           if (rpcId === "xh8wxf") return { rpcId, data: [[[priceArray(l)]]], index };
           return { rpcId, data: l.fundamentals ? [[fundArray(l)]] : [[]], index };
         }
-        if (rpcId === "Pr8h2e") return { rpcId, data: REAL.pr8h2e, index };
+        if (rpcId === "Pr8h2e") return { rpcId, data: opts.pr8h2e ?? REAL.pr8h2e, index };
         if (rpcId === "Xhdx2e") return { rpcId, data: REAL.xhdx2e, index };
         return { rpcId, data: null, index };
       });

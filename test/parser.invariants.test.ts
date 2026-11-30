@@ -281,8 +281,18 @@ test("I11a extractFinancials keeps every quarter that has a current period, in i
     out.forEach((r, i) => {
       assert.equal(r.year, kept[i][0]);
       assert.equal(r.quarter, kept[i][1]);
-      assert.equal(r.revenue, kept[i][2]![0]);
-      assert.equal(r.fcf, kept[i][2]![28]);
+      const v = kept[i][2]!;
+      assert.equal(r.revenue, v[0]);
+      assert.equal(r.netIncome, v[1]);
+      assert.equal(r.eps, v[2]);
+      assert.equal(r.profitMargin, v[3]);
+      assert.equal(r.operatingIncome, v[4]);
+      assert.equal(r.grossProfit, v[0] !== null && v[7] !== null ? v[0] - v[7] : null);
+      assert.equal(r.totalAssets, v[23]);
+      assert.equal(r.totalEquity, v[25]);
+      assert.equal(r.sharesOutstanding, v[27]);
+      assert.equal(r.fcf, v[31] ?? null);
+      assert.equal(r.peRatio, null);
       assert.equal(r.priorYear === null, kept[i][3] === null);
     });
   }), { numRuns: RUNS });

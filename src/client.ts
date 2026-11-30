@@ -81,16 +81,51 @@ async function pMap<T, R>(
 ): Promise<R[]> {
   const results: R[] = new Array(items.length);
   let idx = 0;
+  let failed = false;
   async function worker() {
-    while (idx < items.length) {
+    while (!failed && idx < items.length) {
       const i = idx++;
-      results[i] = await fn(items[i]);
+      try {
+        results[i] = await fn(items[i]);
+      } catch (err) {
+        failed = true;
+        throw err;
+      }
     }
   }
   await Promise.all(
     Array.from({ length: Math.min(concurrency, items.length) }, () => worker()),
   );
   return results;
+}
+
+/** Throw the documented errors for a non-2xx RPC response. */
+function checkRpcStatus(res: Response): void {
+  if (res.status === 429) {
+    throw new GFinanceError("Rate limited by Google Finance (HTTP 429)", "RATE_LIMITED");
+  }
+  if (!res.ok) {
+    throw new GFinanceError(`HTTP ${res.status}: ${res.statusText}`, "HTTP_ERROR");
+  }
+}
+
+/** POST one batchexecute request and parse its callbacks. */
+async function postRpc(
+  items: Array<[string, string, null, string]>,
+  options: QuoteOptions = {},
+): Promise<ReturnType<typeof parseRpcCallbacks>> {
+  const res = await fetchWithTimeout(RPC_ENDPOINT, {
+    method: "POST",
+    headers: rpcHeaders(options.userAgent ?? DEFAULT_UA),
+    body: buildBatchBody(items),
+  }, options.timeout ?? DEFAULT_TIMEOUT);
+  checkRpcStatus(res);
+  return parseRpcCallbacks(await res.text());
+}
+
+/** Send a single RPC and return its payload, or undefined if none came back. */
+async function singleRpc(rpcId: string, inner: string, options?: QuoteOptions): Promise<any> {
+  return (await postRpc([[rpcId, inner, null, "1"]], options)).find(cb => cb.rpcId === rpcId)?.data;
 }
 
 // ---------------------------------------------------------------------------
@@ -139,9 +174,6 @@ async function executeRpcBatch(
   tickers: ResolvedTicker[],
   options: QuoteOptions = {},
 ): Promise<Map<string, Quote>> {
-  const ua = options.userAgent ?? DEFAULT_UA;
-  const timeout = options.timeout ?? DEFAULT_TIMEOUT;
-
   // Build mixed batch: xh8wxf (price) + HqGpWd (fundamentals) per ticker
   const items: Array<[string, string, null, string]> = [];
   let idx = 1;
@@ -156,22 +188,7 @@ async function executeRpcBatch(
     items.push(["HqGpWd", JSON.stringify([[tickerPayload(t.symbol, t.exchange)]]), null, fundIdx]);
   }
 
-  const body = buildBatchBody(items);
-  const res = await fetchWithTimeout(RPC_ENDPOINT, {
-    method: "POST",
-    headers: rpcHeaders(ua),
-    body,
-  }, timeout);
-
-  if (res.status === 429) {
-    throw new GFinanceError("Rate limited by Google Finance (HTTP 429)", "RATE_LIMITED");
-  }
-  if (!res.ok) {
-    throw new GFinanceError(`HTTP ${res.status}: ${res.statusText}`, "HTTP_ERROR");
-  }
-
-  const text = await res.text();
-  const callbacks = parseRpcCallbacks(text);
+  const callbacks = await postRpc(items, options);
 
   const cbByIndex = new Map<string, (typeof callbacks)[0]>();
   for (const cb of callbacks) {
@@ -205,6 +222,55 @@ async function executeRpcBatch(
   }
 
   return results;
+}
+
+/**
+ * Fetch a batch of tickers in chunks of MAX_PER_BATCH, BATCH_CONCURRENCY at a
+ * time. A chunk that fails is skipped; RATE_LIMITED stops everything.
+ */
+async function fetchChunked(
+  tickers: ResolvedTicker[],
+  options?: QuoteOptions,
+): Promise<Map<string, Quote>> {
+  const chunkResults = await pMap(
+    chunk(tickers, MAX_PER_BATCH),
+    (c) => executeRpcBatch(c, options).catch((err) => {
+      if (err instanceof GFinanceError && err.code === "RATE_LIMITED") throw err;
+      return new Map<string, Quote>();
+    }),
+    BATCH_CONCURRENCY,
+  );
+  const merged = new Map<string, Quote>();
+  for (const m of chunkResults) {
+    for (const [k, v] of m) merged.set(k, v);
+  }
+  return merged;
+}
+
+/**
+ * Look tickers up on FALLBACK_EXCHANGES in order, skipping the exchange each
+ * was already tried on when `skipOwn` is set. The first exchange that returns
+ * a named quote wins. One batched round per exchange, however many tickers.
+ */
+async function searchFallbackExchanges(
+  tickers: ResolvedTicker[],
+  skipOwn: boolean,
+  options?: QuoteOptions,
+): Promise<Array<Quote | undefined>> {
+  const found: Array<Quote | undefined> = new Array(tickers.length);
+  let pending = tickers.map((_, i) => i);
+  for (const exchange of FALLBACK_EXCHANGES) {
+    const todo = pending.filter(i => !(skipOwn && tickers[i].exchange === exchange));
+    if (todo.length === 0) continue;
+    const results = await fetchChunked(todo.map(i => ({ symbol: tickers[i].symbol, exchange })), options);
+    for (const i of todo) {
+      const q = results.get(tickerKey({ symbol: tickers[i].symbol, exchange }));
+      if (q && q.name) found[i] = q;
+    }
+    pending = pending.filter(i => !found[i]);
+    if (pending.length === 0) break;
+  }
+  return found;
 }
 
 // ---------------------------------------------------------------------------
@@ -244,18 +310,8 @@ export async function quote(
   }
 
   // Unknown ticker — try fallback exchanges via RPC
-  let lastError: Error | null = null;
-  for (const exchange of FALLBACK_EXCHANGES) {
-    try {
-      const t = { symbol: resolved.symbol, exchange };
-      const results = await executeRpcBatch([t], options);
-      const q = results.get(tickerKey(t));
-      if (q && q.name) return q;
-    } catch (err) {
-      if (err instanceof GFinanceError && err.code === "RATE_LIMITED") throw err;
-      lastError = err as Error;
-    }
-  }
+  const [found] = await searchFallbackExchanges([resolved], false, options);
+  if (found) return found;
 
   throw new GFinanceError(
     `Could not find ${resolved.symbol} on any exchange`,
@@ -287,49 +343,19 @@ export async function batchQuote(
   if (tickers.length === 0) return [];
 
   const resolved = tickers.map(resolveTicker);
-  const chunks_ = chunk(resolved, MAX_PER_BATCH);
+  const merged = await fetchChunked(resolved, options);
+  const quotes = resolved.map(t => merged.get(tickerKey(t)));
 
-  // Limit concurrent chunk requests to BATCH_CONCURRENCY
-  const chunkResults = await pMap(
-    chunks_,
-    (c) => executeRpcBatch(c, options).catch((err) => {
-      if (err instanceof GFinanceError && err.code === "RATE_LIMITED") throw err;
-      return new Map<string, Quote>();
-    }),
-    BATCH_CONCURRENCY,
-  );
-
-  const merged = new Map<string, Quote>();
-  for (const m of chunkResults) {
-    for (const [k, v] of m) {
-      merged.set(k, v);
-    }
+  // Tickers not found whose symbol is not in the built-in map: try the
+  // fallback exchanges, batched per exchange.
+  const missing = resolved.flatMap((t, i) => (!quotes[i] && resolveExchange(t.symbol) === null ? [i] : []));
+  if (missing.length > 0) {
+    const found = await searchFallbackExchanges(missing.map(i => resolved[i]), true, options);
+    missing.forEach((i, j) => { quotes[i] = found[j]; });
   }
 
-  // Collect results, trying fallback exchanges for missing unknown tickers
   const results: Quote[] = [];
-  for (const t of resolved) {
-    const key = tickerKey(t);
-    let q = merged.get(key);
-
-    // If not found and exchange was a guess (not user-specified), try fallbacks
-    if (!q && resolveExchange(t.symbol) === null) {
-      for (const exchange of FALLBACK_EXCHANGES) {
-        if (exchange === t.exchange) continue;
-        try {
-          const fb = { symbol: t.symbol, exchange };
-          const fbResult = await executeRpcBatch([fb], options);
-          const fbQ = fbResult.get(tickerKey(fb));
-          if (fbQ && fbQ.name) { q = fbQ; break; }
-        } catch (err) {
-          if (err instanceof GFinanceError && err.code === "RATE_LIMITED") throw err;
-        }
-      }
-    }
-
-    if (q) results.push(q);
-  }
-
+  for (const q of quotes) if (q) results.push(q);
   return results;
 }
 
@@ -356,35 +382,9 @@ export async function financials(
   options?: QuoteOptions,
 ): Promise<QuarterlyFinancial[]> {
   const resolved = resolveTicker(ticker);
-  const ua = options?.userAgent ?? DEFAULT_UA;
-  const timeout = options?.timeout ?? DEFAULT_TIMEOUT;
-
   const inner = JSON.stringify([[tickerPayload(resolved.symbol, resolved.exchange)]]);
-  const items: Array<[string, string, null, string]> = [
-    ["Pr8h2e", inner, null, "1"],
-  ];
-
-  const res = await fetchWithTimeout(RPC_ENDPOINT, {
-    method: "POST",
-    headers: rpcHeaders(ua),
-    body: buildBatchBody(items),
-  }, timeout);
-
-  if (res.status === 429) {
-    throw new GFinanceError("Rate limited by Google Finance (HTTP 429)", "RATE_LIMITED");
-  }
-  if (!res.ok) {
-    throw new GFinanceError(`HTTP ${res.status}: ${res.statusText}`, "HTTP_ERROR");
-  }
-
-  const callbacks = parseRpcCallbacks(await res.text());
-  for (const cb of callbacks) {
-    if (cb.rpcId === "Pr8h2e") {
-      return extractFinancials(cb.data);
-    }
-  }
-
-  return [];
+  const data = await singleRpc("Pr8h2e", inner, options);
+  return data === undefined ? [] : extractFinancials(data);
 }
 
 // ---------------------------------------------------------------------------
@@ -405,35 +405,8 @@ export async function financials(
 export async function indices(
   options?: QuoteOptions,
 ): Promise<MarketIndex[]> {
-  const ua = options?.userAgent ?? DEFAULT_UA;
-  const timeout = options?.timeout ?? DEFAULT_TIMEOUT;
-
-  const inner = JSON.stringify([null, 1]);
-  const items: Array<[string, string, null, string]> = [
-    ["Xhdx2e", inner, null, "1"],
-  ];
-
-  const res = await fetchWithTimeout(RPC_ENDPOINT, {
-    method: "POST",
-    headers: rpcHeaders(ua),
-    body: buildBatchBody(items),
-  }, timeout);
-
-  if (res.status === 429) {
-    throw new GFinanceError("Rate limited by Google Finance (HTTP 429)", "RATE_LIMITED");
-  }
-  if (!res.ok) {
-    throw new GFinanceError(`HTTP ${res.status}: ${res.statusText}`, "HTTP_ERROR");
-  }
-
-  const callbacks = parseRpcCallbacks(await res.text());
-  for (const cb of callbacks) {
-    if (cb.rpcId === "Xhdx2e") {
-      return extractIndices(cb.data);
-    }
-  }
-
-  return [];
+  const data = await singleRpc("Xhdx2e", JSON.stringify([null, 1]), options);
+  return data === undefined ? [] : extractIndices(data);
 }
 
 // ---------------------------------------------------------------------------

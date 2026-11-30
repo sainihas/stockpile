@@ -155,8 +155,7 @@ test("I5a extractXh8wxfPrice never throws on any JSON", () => {
   fc.assert(fc.property(mutatedArb(REAL.xh8wxf), v => { extractXh8wxfPrice(v); }), { numRuns: RUNS * 5 });
 });
 
-test("I5b extractXh8wxfPrice returns null or well-typed PriceData for any JSON",
-  { todo: "COUNTEREXAMPLE docs/invariants.md#i5b" }, () => {
+test("I5b extractXh8wxfPrice returns null or well-typed PriceData for any JSON", () => {
     fc.assert(fc.property(mutatedArb(REAL.xh8wxf), v => {
       const p = extractXh8wxfPrice(v);
       if (p) assertWellTypedPrice(p);
@@ -188,8 +187,7 @@ test("I6b buildQuote never throws on fundamentals holding an object with its own
     }
   });
 
-test("I7 buildQuote(price from any xh8wxf JSON) never throws",
-  { todo: "COUNTEREXAMPLE docs/invariants.md#i7" }, () => {
+test("I7 buildQuote(price from any xh8wxf JSON) never throws", () => {
     fc.assert(fc.property(mutatedArb(REAL.xh8wxf), v => {
       const p = extractXh8wxfPrice(v);
       buildQuote(null, p, "X", "NASDAQ");
@@ -253,8 +251,7 @@ test("I11a extractFinancials keeps every quarter that has a current period, in i
   }), { numRuns: RUNS });
 });
 
-test("I11b extractFinancials never throws on any JSON",
-  { todo: "COUNTEREXAMPLE docs/invariants.md#i11b" }, () => {
+test("I11b extractFinancials never throws on any JSON", () => {
     fc.assert(fc.property(mutatedArb(REAL.pr8h2e), v => { extractFinancials(v); }), { numRuns: RUNS * 5 });
   });
 
@@ -344,8 +341,7 @@ test("I15a parseQuotePage never throws on any string or mutated page", () => {
   }), { numRuns: RUNS * 3 });
 });
 
-test("I15b parseQuotePage returns well-typed PriceData for any page it accepts",
-  { todo: "COUNTEREXAMPLE docs/invariants.md#i15b" }, () => {
+test("I15b parseQuotePage returns well-typed PriceData for any page it accepts", () => {
     fc.assert(fc.property(listingArb(anyExchange), fc.constantFrom(null, "1.5", true), (l, bad) => {
       const t = priceArray(l);
       t[5][1] = bad;

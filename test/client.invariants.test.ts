@@ -80,8 +80,7 @@ test("C3 batchQuote keeps at most 10 requests in flight", async () => {
   } finally { server.restore(); }
 });
 
-test("C4 after a RATE_LIMITED chunk, batchQuote starts no new requests",
-  { todo: "COUNTEREXAMPLE docs/invariants.md#c4" }, async () => {
+test("C4 after a RATE_LIMITED chunk, batchQuote starts no new requests", async () => {
     const ls: Listing[] = Array.from({ length: 40 * 30 }, (_, i) => ({
       symbol: `S${i}`, exchange: "LON", name: "n", price: 1, change: 0, changePercent: 0, previousClose: 1, afterHours: null, fundamentals: false,
     }));
@@ -218,4 +217,25 @@ test("C13 financials() and indices() send one RPC each and parse the recorded pa
     assert.deepEqual(server.calls.map(c => c.items!.map(i => i[0])), [["Pr8h2e"], ["Xhdx2e"]]);
     assert.deepEqual(JSON.parse(server.calls[0].items![0][1]), [[[null, ["AAPL", "NASDAQ"]]]]);
   } finally { server.restore(); }
+});
+
+test("C14 batched fallbacks: each unknown ticker resolves to its first listing in FALLBACK_EXCHANGES order, in one round per exchange", async () => {
+  const unknownSym = fc.stringMatching(/^[A-Z]{3,4}$/).filter(s => resolveExchange(s) === null);
+  const homes = fc.uniqueArray(fc.constantFrom("NASDAQ", "NYSE", "NYSEARCA", "TSE", "OTCMKTS"), { maxLength: 3 });
+  const tickerArb = fc.tuple(unknownSym, homes);
+  await fc.assert(fc.asyncProperty(fc.uniqueArray(tickerArb, { minLength: 1, maxLength: 50, selector: t => t[0] }), fc.boolean(), async (ts, known) => {
+    const listings: Listing[] = ts.flatMap(([s, hs]) => hs.map(h => ({
+      symbol: s, exchange: h, name: `${s}@${h}`, price: 1, change: 0, changePercent: 0, previousClose: 1, afterHours: null, fundamentals: true,
+    })));
+    if (known) listings.push({ symbol: "AAPL", exchange: "NASDAQ", name: "Apple", price: 1, change: 0, changePercent: 0, previousClose: 1, afterHours: null, fundamentals: true });
+    const server = installFakeFinance(listings);
+    try {
+      const inputs = [...(known ? ["AAPL"] : []), ...ts.map(t => t[0])];
+      const out = await batchQuote(inputs);
+      const order: string[] = ["NASDAQ", "NYSE", "NYSEARCA", "TSE", "OTCMKTS"];
+      const expected = [...(known ? ["Apple"] : []), ...ts.filter(t => t[1].length).map(([s, hs]) => `${s}@${order.find(o => (hs as string[]).includes(o))}`)];
+      assert.deepEqual(out.map(q => q.name), expected);
+      assert.ok(server.calls.length <= 1 + Math.ceil(inputs.length / 40) * 4 + 1, `${server.calls.length} requests`);
+    } finally { server.restore(); }
+  }), { numRuns: Math.min(RUNS, 100) });
 });

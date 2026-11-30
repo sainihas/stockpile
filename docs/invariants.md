@@ -10,7 +10,8 @@ here; **tested** = property-tested, no counterexample found (N = cases per `npm 
 **COUNTEREXAMPLE** = a failing input exists. Counterexample tests are marked `todo`: they run,
 fail, and are reported without failing the suite.
 
-Totals: 9 proven (E4, C2, C6 also property-tested), 20 tested, 13 counterexamples.
+Totals: 9 proven (E4, C2, C6 also property-tested), 21 tested, 13 counterexamples, of which 5 are fixed
+on `claude/speed-prune` (I5b, I7, I11b, I15b, C4) and 8 remain open (C5, C9, C10, C11, C12, I6b, I12b, I15c).
 
 ## Exchange map (`src/exchanges.ts`)
 
@@ -33,15 +34,15 @@ Totals: 9 proven (E4, C2, C6 also property-tested), 20 tested, 13 counterexample
 | I3 | `parseRpcResponse` = HqGpWd array payloads of `parseRpcCallbacks`. | public API | tested (200) |
 | I4 | `extractXh8wxfPrice` reads every field of a well-formed ticker array exactly. | `quote`, `batchQuote` | tested (200) |
 | I5a | `extractXh8wxfPrice` never throws on any JSON. | same | tested (1,000 mutations of the real payload) |
-| <a id="i5b"></a>I5b | `extractXh8wxfPrice` returns null or PriceData whose fields have their declared types. | `buildQuote` | **COUNTEREXAMPLE**: `[[[["/m/x",[[],"NASDAQ"],"n",0,"USD",[1,0,0]]]]]` gives `symbol: []`; `[1,"x"]` in slot 5 gives `change: "x"`. Impact: only on schema drift; see I7. |
+| <a id="i5b"></a>I5b | `extractXh8wxfPrice` returns null or PriceData whose fields have their declared types. | `buildQuote` | **fixed in claude/speed-prune** (was COUNTEREXAMPLE): `[[[["/m/x",[[],"NASDAQ"],"n",0,"USD",[1,0,0]]]]]` gives `symbol: []`; `[1,"x"]` in slot 5 gives `change: "x"`. Impact: only on schema drift; see I7. |
 | I6 | `buildQuote` never throws and returns a well-typed Quote (finite numbers) for any fundamentals JSON with valid PriceData. | `quote`, `batchQuote`, page fallback | tested (600; generated numbers kept to \|x\| < 1e15. `round()` overflows to ±Infinity for \|x\| > ~1.8e306, out of scope: no real price is that large) |
 | <a id="i6b"></a>I6b | `buildQuote` never throws on fundamentals holding an object with its own `toString`/`valueOf` key. | same | **COUNTEREXAMPLE**: slot 0 = `{"toString":0}` throws `TypeError: Cannot convert object to primitive value` from `str()` (`String(obj)`). Found by I6 in about 1 run in 10, now its own `todo` test; I6 leaves such keys out. Impact: adversarial JSON only. |
-| <a id="i7"></a>I7 | `buildQuote(extractXh8wxfPrice(json))` never throws. | `executeRpcBatch` | **COUNTEREXAMPLE**: the I5b input throws `TypeError: ... toUpperCase is not a function`. Impact: inside `batchQuote` the error is swallowed per chunk, so one malformed ticker drops all 40 tickers of its chunk; `quote()` throws a non-`GFinanceError`. |
+| <a id="i7"></a>I7 | `buildQuote(extractXh8wxfPrice(json))` never throws. | `executeRpcBatch` | **fixed in claude/speed-prune** (was COUNTEREXAMPLE): the I5b input throws `TypeError: ... toUpperCase is not a function`. Impact: inside `batchQuote` the error is swallowed per chunk, so one malformed ticker drops all 40 tickers of its chunk; `quote()` throws a non-`GFinanceError`. |
 | I8 | Prices are rounded to 2 dp; the rounding is idempotent. | display, consumers comparing prices | tested (200 + 1,000 doubles with \|x\| < 1e12; above that `x * 100` nears 2^53 and idempotence fails, e.g. -36532544051955.055, out of scope) |
 | I9 | Live price data wins over fundamentals for symbol, name, exchange, kgId. | Quote fields | tested (200) |
 | I10 | `buildQuoteFromRpc` accepts all three nestings; `sector` read from slot 71. | public API | tested (recorded payload) |
 | I11a | `extractFinancials` keeps every quarter with a current period, in order, fields from the documented slots. | `financials` | tested (200) |
-| <a id="i11b"></a>I11b | `extractFinancials` never throws on any JSON. | `financials` | **COUNTEREXAMPLE**: `[[[[null]]]]` throws `TypeError: Cannot read properties of null`. Impact: schema drift only. |
+| <a id="i11b"></a>I11b | `extractFinancials` never throws on any JSON. | `financials` | **fixed in claude/speed-prune** (was COUNTEREXAMPLE): `[[[[null]]]]` throws `TypeError: Cannot read properties of null`. Impact: schema drift only. |
 | I11c | Recorded financials are unique and most-recent first (the CLI's `slice(0, 8)` shows "latest 8" because of this). The library does not sort; it relies on Google's order. | CLI `--financials` | tested (1 recorded payload, 112 quarters) |
 | I12a | `extractIndices` never throws; numbers finite. | `indices` | tested (1,000) |
 | <a id="i12b"></a>I12b | `extractIndices` symbol, exchange and name are strings. | `indices` | **COUNTEREXAMPLE**: an index entry `["", [true, 1], 5]` gives `symbol: true, exchange: 1, name: 5` (`d[1]?.[0] \|\| ""` keeps any truthy value). Found by the random test in about 1 run in 7. Impact: schema drift only. |
@@ -49,7 +50,7 @@ Totals: 9 proven (E4, C2, C6 also property-tested), 20 tested, 13 counterexample
 | I13 | Recorded AAPL and SPY pages parse to the requested ticker with fundamentals; page ds:2 equals the xh8wxf payload. | page fallback in `quote` | tested (2 recorded pages) |
 | I14 | Page scrape and xh8wxf RPC give the same Quote for the same ticker data. | `quote` fallback consistency | tested (200) |
 | I15a | `parseQuotePage` never throws. | page fallback | tested (600) |
-| <a id="i15b"></a>I15b | `parseQuotePage` returns PriceData whose fields have their declared types. | `buildQuote`, public `parseQuotePage` | **COUNTEREXAMPLE**: slot 5 `[p, null, …]` gives `change: null`, `[p, "1.5", …]` gives `change: "1.5"` (then `previousClose` NaN). `buildQuote` hides the null case (`?? 0`) but not the string case. |
+| <a id="i15b"></a>I15b | `parseQuotePage` returns PriceData whose fields have their declared types. | `buildQuote`, public `parseQuotePage` | **fixed in claude/speed-prune** (was COUNTEREXAMPLE): slot 5 `[p, null, …]` gives `change: null`, `[p, "1.5", …]` gives `change: "1.5"` (then `previousClose` NaN). `buildQuote` hides the null case (`?? 0`) but not the string case. |
 | <a id="i15c"></a>I15c | `parseQuotePage` time is near-linear in the input. | page fallback | **COUNTEREXAMPLE**: `"AF_initDataCallback({key: 'ds:1', data:[1]"` repeated: 4.2 KB 98 ms, 8.4 KB 971 ms, 44 KB > 2 min (cubic backtracking in the `AF_initDataCallback` regex). Real pages (1.4 MB) parse in 3-9 ms, also with `sideChannel` renamed or the page truncated, so only adversarial input triggers it. |
 
 ## Client (`src/client.ts`)
@@ -59,7 +60,7 @@ Totals: 9 proven (E4, C2, C6 also property-tested), 20 tested, 13 counterexample
 | C1 | `batchQuote` returns one quote per found input, in input order, each from its own callbacks, whatever the response order or line split. | all consumers (Orbi zips results by symbol) | tested (200) |
 | C2 | n tickers -> ceil(n/40) requests, <= 40 tickers each, unique indexes per request, every ticker once, symbols round-trip through the form encoding. | batching | tested (60, up to 130 arbitrary-unicode tickers) + proven structurally (`chunk` steps by 40; `idx++`) |
 | C3 | At most 10 requests in flight. | rate-limit safety | tested (900 tickers, 23 requests, jittered latency) |
-| <a id="c4"></a>C4 | After a RATE_LIMITED chunk, no new requests start. | rate-limit safety | **COUNTEREXAMPLE**: 1,200 tickers, first request 429: `batchQuote` rejects after 1 request, but the other 9 workers keep going and all 30 requests are sent. Impact: up to 29 extra requests into a 429. |
+| <a id="c4"></a>C4 | After a RATE_LIMITED chunk, no new requests start. | rate-limit safety | **fixed in claude/speed-prune** (was COUNTEREXAMPLE): 1,200 tickers, first request 429: `batchQuote` rejects after 1 request, but the other 9 workers keep going and all 30 requests are sent. Impact: up to 29 extra requests into a 429. |
 | <a id="c5"></a>C5 | An explicit `{symbol, exchange}` is respected by `batchQuote`. | CLI `SYM:EXCH`, Orbi | **COUNTEREXAMPLE**: `batchQuote([{symbol:"AAA", exchange:"LON"}])` with AAA only on NASDAQ returns the NASDAQ quote. The fallback check is `resolveExchange(symbol) === null`, not "exchange was guessed" as its comment says. `quote()` does respect it (`NO_DATA`). |
 | C6 | `quote(x)`, `quote(lower(x))` and `batchQuote([x])[0]` agree. | consumers | tested (100) + proven structurally (`resolveTicker` upper-cases first) |
 | C7 | Known ticker with no RPC data falls back to the page, else `NO_DATA`. | `quote` | tested |
@@ -69,3 +70,4 @@ Totals: 9 proven (E4, C2, C6 also property-tested), 20 tested, 13 counterexample
 | <a id="c11"></a>C11 | Offline errors report NETWORK_ERROR. | README error table | **COUNTEREXAMPLE**: `quote("ZZZZQ")` (unknown symbol) offline throws `NOT_FOUND`; the network error is kept in an unused `lastError`. |
 | <a id="c12"></a>C12 | Distinct inputs never share a result slot. | C1 | **COUNTEREXAMPLE**: `{symbol:"A:B", exchange:"C"}` and `{symbol:"A", exchange:"B:C"}` share key `A:B:C`, so both get the second's quote. Impact: none in practice (no real symbol or exchange contains `:`; the CLI splits on it). |
 | C13 | `financials`/`indices` send one RPC each and parse the recorded payloads. | public API | tested |
+| C14 | Batched fallbacks: every unknown ticker resolves to its first listing in `FALLBACK_EXCHANGES` order, with one round of requests per exchange. The results half also passes against the pre-batching code (300 cases), so batching changed request count, not answers. | `batchQuote` | tested (100) |

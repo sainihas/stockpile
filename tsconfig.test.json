@@ -9,5 +9,10 @@
     "sourceMap": false,
     "noEmitOnError": true
   },
-  "include": ["src/**/*.ts", "test/**/*.ts"]
+  "include": [
+    "src/**/*.ts",
+    "bin/**/*.ts",
+    "test/**/*.ts",
+    "bench/**/*.ts"
+  ]
 }

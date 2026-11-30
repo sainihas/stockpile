@@ -88,32 +88,32 @@ export interface PriceData {
  *  [18] [after_hours_timestamp]
  */
 export function extractXh8wxfPrice(data: any): PriceData | null {
-  try {
-    const d = data?.[0]?.[0]?.[0];
-    if (!d || !Array.isArray(d)) return null;
+  return priceFromTicker(data?.[0]?.[0]?.[0]);
+}
 
-    const priceArr = d[5];  // [price, change, change_pct, ...]
-    if (!Array.isArray(priceArr) || typeof priceArr[0] !== "number") return null;
+/** Read PriceData from one ticker array (the layout documented above). */
+function priceFromTicker(d: any): PriceData | null {
+  if (!Array.isArray(d)) return null;
+  const priceArr = d[5];  // [price, change, change_pct, ...]
+  if (!Array.isArray(priceArr) || typeof priceArr[0] !== "number") return null;
 
-    const ahArr = d[16];    // [ah_price, ah_change, ah_change_pct, ...] or null
+  const ahArr = d[16];    // [ah_price, ah_change, ah_change_pct, ...] or null
+  const change = numOr(priceArr[1], 0);
 
-    return {
-      price: priceArr[0],
-      change: priceArr[1] ?? 0,
-      changePercent: priceArr[2] ?? 0,
-      previousClose: typeof d[7] === "number" ? d[7] : priceArr[0] - (priceArr[1] ?? 0),
-      symbol: d[1]?.[0] ?? "",
-      exchange: d[1]?.[1] ?? "",
-      name: typeof d[2] === "string" ? d[2] : "",
-      currency: typeof d[4] === "string" ? d[4] : "USD",
-      kgId: typeof d[0] === "string" ? d[0] : "",
-      afterHoursPrice: numOrNull(ahArr?.[0]),
-      afterHoursChange: numOrNull(ahArr?.[1]),
-      afterHoursChangePercent: numOrNull(ahArr?.[2]),
-    };
-  } catch {
-    return null;
-  }
+  return {
+    price: priceArr[0],
+    change,
+    changePercent: numOr(priceArr[2], 0),
+    previousClose: typeof d[7] === "number" ? d[7] : priceArr[0] - change,
+    symbol: strOr(d[1]?.[0], ""),
+    exchange: strOr(d[1]?.[1], ""),
+    name: strOr(d[2], ""),
+    currency: strOr(d[4], "USD"),
+    kgId: strOr(d[0], ""),
+    afterHoursPrice: numOrNull(ahArr?.[0]),
+    afterHoursChange: numOrNull(ahArr?.[1]),
+    afterHoursChangePercent: numOrNull(ahArr?.[2]),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -124,10 +124,11 @@ export function extractXh8wxfPrice(data: any): PriceData | null {
  * Parse the Google Finance quote page HTML to extract price data and fundamentals.
  */
 export function parseQuotePage(html: string): { price: PriceData | null; fundamentals: any[] | null } {
-  const priceData = extractPriceDataFromPage(html);
-  const fundData = extractFundamentalsFromPage(html);
-  return { price: priceData, fundamentals: fundData };
+  const blocks = [...html.matchAll(AF_CALLBACK)].map(cb => cb[2].trim());
+  return { price: extractPriceDataFromPage(html, blocks), fundamentals: extractFundamentalsFromPage(blocks) };
 }
+
+const AF_CALLBACK = /AF_initDataCallback\(\{[^}]*key:\s*'(ds:\d+)'[^}]*data:([\s\S]*?),\s*sideChannel:\s*\{\}\s*\}\);/g;
 
 function findTickerArray(data: any, depth: number = 0): any[] | null {
   if (depth > 5 || !Array.isArray(data)) return null;
@@ -148,50 +149,22 @@ function findTickerArray(data: any, depth: number = 0): any[] | null {
   return null;
 }
 
-function extractPriceDataFromPage(html: string): PriceData | null {
-  const attrBlock = html.match(
-    /data-entity-type="\d+"\s+data-exchange="([^"]+)"\s+data-currency-code="([^"]+)"\s+data-last-price="([^"]+)"/
-  );
-
-  const afCallbacks = [...html.matchAll(
-    /AF_initDataCallback\(\{[^}]*key:\s*'(ds:\d+)'[^}]*data:([\s\S]*?),\s*sideChannel:\s*\{\}\s*\}\);/g
-  )];
-
-  for (const cb of afCallbacks) {
-    const dataStr = cb[2].trim();
+function extractPriceDataFromPage(html: string, blocks: string[]): PriceData | null {
+  for (const dataStr of blocks) {
     if (dataStr.length > 2000) continue;
-
     try {
       const parsed = JSON.parse(dataStr);
       if (!Array.isArray(parsed)) continue;
-
       const ticker = findTickerArray(parsed);
-      if (!ticker) continue;
-      if (!Array.isArray(ticker[1]) || ticker[1].length !== 2) continue;
-      if (!Array.isArray(ticker[5]) || ticker[5].length < 3) continue;
-      if (typeof ticker[5][0] !== "number") continue;
-
-      const ahArr = ticker[16];
-
-      return {
-        price: ticker[5][0],
-        change: ticker[5][1],
-        changePercent: ticker[5][2],
-        previousClose: typeof ticker[7] === "number" ? ticker[7] : ticker[5][0] - ticker[5][1],
-        symbol: String(ticker[1][0]),
-        exchange: String(ticker[1][1]),
-        name: String(ticker[2] || ""),
-        currency: String(ticker[4] || "USD"),
-        kgId: String(ticker[0] || ""),
-        afterHoursPrice: numOrNull(ahArr?.[0]),
-        afterHoursChange: numOrNull(ahArr?.[1]),
-        afterHoursChangePercent: numOrNull(ahArr?.[2]),
-      };
+      if (ticker) return priceFromTicker(ticker);
     } catch {
       continue;
     }
   }
 
+  const attrBlock = html.match(
+    /data-entity-type="\d+"\s+data-exchange="([^"]+)"\s+data-currency-code="([^"]+)"\s+data-last-price="([^"]+)"/
+  );
   if (attrBlock) {
     return {
       price: parseFloat(attrBlock[3]),
@@ -212,13 +185,8 @@ function extractPriceDataFromPage(html: string): PriceData | null {
   return null;
 }
 
-function extractFundamentalsFromPage(html: string): any[] | null {
-  const afCallbacks = [...html.matchAll(
-    /AF_initDataCallback\(\{[^}]*key:\s*'(ds:\d+)'[^}]*data:([\s\S]*?),\s*sideChannel:\s*\{\}\s*\}\);/g
-  )];
-
-  for (const cb of afCallbacks) {
-    const dataStr = cb[2].trim();
+function extractFundamentalsFromPage(blocks: string[]): any[] | null {
+  for (const dataStr of blocks) {
     if (dataStr.length < 500 || dataStr.length > 10000) continue;
 
     try {
@@ -265,6 +233,14 @@ function numOrNull(val: any): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+function numOr(val: any, fallback: number): number {
+  return typeof val === "number" && Number.isFinite(val) ? val : fallback;
+}
+
+function strOr(val: any, fallback: string): string {
+  return typeof val === "string" ? val : fallback;
+}
+
 function str(val: any, fallback: string = ""): string {
   if (val === null || val === undefined) return fallback;
   return String(val);
@@ -295,121 +271,67 @@ export function buildQuote(
   symbolFallback: string,
   exchangeFallback: string,
 ): Quote {
-  const f = fundamentals;
-
   const price = priceInfo?.price ?? 0;
   const change = priceInfo?.change ?? 0;
   const changePercent = priceInfo?.changePercent ?? 0;
-  const previousClose = priceInfo?.previousClose ?? (f ? num(f[8]) : 0);
+  const previousClose = priceInfo?.previousClose ?? (fundamentals ? num(fundamentals[8]) : 0);
 
-  if (f && f.length >= 25) {
-    const kgId = str(f[0]) || null;
-    const name = str(f[1]);
-    const description = str(f[2]);
+  // Fundamentals shorter than 25 slots are ignored; every slot then reads as missing.
+  const full = fundamentals !== null && fundamentals.length >= 25;
+  const f: any[] = full ? fundamentals : [];
 
-    let hq: HQLocation | null = null;
-    if (Array.isArray(f[3]) && f[3].length >= 4) {
-      hq = {
-        city: str(f[3][0]),
-        state: str(f[3][1]),
-        country: str(f[3][2]),
-        countryCode: str(f[3][3]),
-        address: str(f[3][4]),
-      };
-    }
-
-    let founded: string | null = null;
-    if (Array.isArray(f[4]) && f[4][0]) {
-      const y = f[4][0];
-      const m = f[4][1] ? String(f[4][1]).padStart(2, "0") : "01";
-      const d = f[4][2] ? String(f[4][2]).padStart(2, "0") : "01";
-      founded = `${y}-${m}-${d}`;
-    }
-
-    const ceo = str(f[5]) || null;
-    const employees = numOrNull(f[6]);
-    const marketCap = num(f[7]);
-    const open = num(f[9]);
-    const high = num(f[10]);
-    const low = num(f[11]);
-    const high52 = num(f[12]);
-    const low52 = num(f[13]);
-    const volume = num(f[14]);
-    const currency = str(f[15]) || str(f[23]) || priceInfo?.currency || "USD";
-    const peRatio = numOrNull(f[16]);
-    const dividendYield = numOrNull(f[17]);
-    const avgVolume = num(f[18]);
-    const eps = numOrNull(f[19]);
-    const beta = numOrNull(f[20]);
-    const sharesOutstanding = num(f[21]);
-    const exchangeName = priceInfo?.exchange || str(f[24]) || exchangeFallback;
-    const sector = f.length > 71 && typeof f[71] === "string" ? f[71] : null;
-
-    return {
-      symbol: (priceInfo?.symbol || symbolFallback).toUpperCase(),
-      name: priceInfo?.name || name,
-      description,
-      price: round(price || num(f[8]), 2),
-      open: round(open, 2),
-      high: round(high, 2),
-      low: round(low, 2),
-      previousClose: round(previousClose || num(f[8]), 2),
-      change: round(change, 2),
-      changePercent: round(changePercent, 2),
-      marketCap,
-      peRatio: peRatio !== null ? round(peRatio, 2) : null,
-      eps: eps !== null ? round(eps, 2) : null,
-      beta: beta !== null ? round(beta, 2) : null,
-      dividendYield,
-      volume,
-      avgVolume,
-      high52: round(high52, 2),
-      low52: round(low52, 2),
-      sharesOutstanding,
-      currency,
-      exchange: exchangeName,
-      ceo,
-      employees,
-      hq,
-      sector,
-      founded,
-      kgId: priceInfo?.kgId || kgId,
-      afterHoursPrice: priceInfo?.afterHoursPrice ?? null,
-      afterHoursChange: priceInfo?.afterHoursChange ?? null,
-      afterHoursChangePercent: priceInfo?.afterHoursChangePercent ?? null,
+  let hq: HQLocation | null = null;
+  if (Array.isArray(f[3]) && f[3].length >= 4) {
+    hq = {
+      city: str(f[3][0]),
+      state: str(f[3][1]),
+      country: str(f[3][2]),
+      countryCode: str(f[3][3]),
+      address: str(f[3][4]),
     };
   }
 
-  // No fundamentals — build from price data only
+  let founded: string | null = null;
+  if (Array.isArray(f[4]) && f[4][0]) {
+    const y = f[4][0];
+    const m = f[4][1] ? String(f[4][1]).padStart(2, "0") : "01";
+    const d = f[4][2] ? String(f[4][2]).padStart(2, "0") : "01";
+    founded = `${y}-${m}-${d}`;
+  }
+
+  const peRatio = numOrNull(f[16]);
+  const eps = numOrNull(f[19]);
+  const beta = numOrNull(f[20]);
+
   return {
     symbol: (priceInfo?.symbol || symbolFallback).toUpperCase(),
-    name: priceInfo?.name || "",
-    description: "",
-    price: round(price, 2),
-    open: 0,
-    high: 0,
-    low: 0,
-    previousClose: round(previousClose, 2),
+    name: priceInfo?.name || str(f[1]),
+    description: str(f[2]),
+    price: round(full ? price || num(f[8]) : price, 2),
+    open: round(num(f[9]), 2),
+    high: round(num(f[10]), 2),
+    low: round(num(f[11]), 2),
+    previousClose: round(full ? previousClose || num(f[8]) : previousClose, 2),
     change: round(change, 2),
     changePercent: round(changePercent, 2),
-    marketCap: 0,
-    peRatio: null,
-    eps: null,
-    beta: null,
-    dividendYield: null,
-    volume: 0,
-    avgVolume: 0,
-    high52: 0,
-    low52: 0,
-    sharesOutstanding: 0,
-    currency: priceInfo?.currency || "USD",
-    exchange: priceInfo?.exchange || exchangeFallback,
-    ceo: null,
-    employees: null,
-    hq: null,
-    founded: null,
-    sector: null,
-    kgId: priceInfo?.kgId || null,
+    marketCap: num(f[7]),
+    peRatio: peRatio !== null ? round(peRatio, 2) : null,
+    eps: eps !== null ? round(eps, 2) : null,
+    beta: beta !== null ? round(beta, 2) : null,
+    dividendYield: numOrNull(f[17]),
+    volume: num(f[14]),
+    avgVolume: num(f[18]),
+    high52: round(num(f[12]), 2),
+    low52: round(num(f[13]), 2),
+    sharesOutstanding: num(f[21]),
+    currency: str(f[15]) || str(f[23]) || priceInfo?.currency || "USD",
+    exchange: priceInfo?.exchange || str(f[24]) || exchangeFallback,
+    ceo: str(f[5]) || null,
+    employees: numOrNull(f[6]),
+    hq,
+    sector: f.length > 71 && typeof f[71] === "string" ? f[71] : null,
+    founded,
+    kgId: priceInfo?.kgId || str(f[0]) || null,
     afterHoursPrice: priceInfo?.afterHoursPrice ?? null,
     afterHoursChange: priceInfo?.afterHoursChange ?? null,
     afterHoursChangePercent: priceInfo?.afterHoursChangePercent ?? null,
@@ -451,6 +373,7 @@ export function extractFinancials(data: any): QuarterlyFinancial[] {
   if (!Array.isArray(quarters)) return results;
 
   for (const q of quarters) {
+    if (!Array.isArray(q)) continue;
     const cur = q[2];
     const prior = q[3];
     if (!cur) continue;

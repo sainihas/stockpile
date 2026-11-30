@@ -44,7 +44,8 @@
     "build:esm": "tsc -p tsconfig.esm.json && chmod +x dist/esm/bin/cli.js",
     "build:cjs": "tsc -p tsconfig.cjs.json && echo '{\"type\":\"commonjs\"}' > dist/cjs/package.json",
     "prepublishOnly": "bun run build",
-    "test": "tsc -p tsconfig.test.json && node --test '.test-build/test/*.test.js'"
+    "test": "tsc -p tsconfig.test.json && node --test '.test-build/test/*.test.js'",
+    "bench": "tsc -p tsconfig.test.json && node .test-build/bench/bench.js"
   },
   "keywords": [
     "stockpile",

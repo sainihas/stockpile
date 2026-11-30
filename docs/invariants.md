@@ -10,7 +10,7 @@ here; **tested** = property-tested, no counterexample found (N = cases per `npm 
 **COUNTEREXAMPLE** = a failing input exists. Counterexample tests are marked `todo`: they run,
 fail, and are reported without failing the suite.
 
-Totals: 9 proven (E4, C2, C6 also property-tested), 25 tested, 14 counterexamples, of which 5 are fixed
+Totals: 9 proven (E4, C2, C6 also property-tested), 26 tested, 14 counterexamples, of which 5 are fixed
 on `claude/speed-prune` (I5b, I7, I11b, I15b, C4), 7 on `claude/fixes` (C5, C9, C10, C11, C12, I6b,
 I12b), 1 on `claude/followups` (C17) and 1 remains open (I15c).
 
@@ -24,7 +24,7 @@ I12b), 1 on `claude/followups` (C17) and 1 remains open (I15c).
 | E4 | `resolveExchange` is total and returns one of the five exchanges or null. | all callers | tested (2,000) + proven structurally (five `Set.has` on `toUpperCase()`) |
 | E5 | K, T, SHOP never resolve to TSE. | comment in source | proven (exhaustive) |
 | E8 | Entries match Google's listings as checked live on 2026-11-30 (one gCvqoe request per 40 symbols): 69 moved (e.g. NET, SNOW, UBER to NYSE; WMT, UAL to NASDAQ; ARKK, IEFA to a new BATS set), 23 no longer listed by Google removed (SQ, BK, ANSS, …). | `resolveTicker`, the hub's bare-symbol refs | tested (pins a sample of each kind) |
-| E6 | `FALLBACK_EXCHANGES` has no duplicates and starts with NASDAQ, the default guess `batchQuote` skips. | `quote`, `batchQuote` fallbacks | proven (constant) |
+| E6 | `FALLBACK_EXCHANGES` has no duplicates, starts with NASDAQ (the default guess `batchQuote` skips), covers every mapped exchange and ends with BATS (so BATS costs a round only for tickers found nowhere else). | `quote`, `batchQuote` fallbacks, `resolve` | proven (constant) |
 | E7 | No symbol listed twice in one set. | hygiene | proven (exhaustive) |
 
 ## Parsers (`src/parser.ts`)
@@ -76,4 +76,5 @@ I12b), 1 on `claude/followups` (C17) and 1 remains open (I15c).
 | C14 | Batched fallbacks: every unknown ticker resolves to its first listing in `FALLBACK_EXCHANGES` order, with one round of requests per exchange. The results half also passes against the pre-batching code (300 cases), so batching changed request count, not answers. | `batchQuote` | tested (100) |
 | C15 | A non-429 failure of a batched fallback chunk costs only the tickers whose own request fails: the chunk is retried one request per ticker on the same exchange, and a 429 during the retry still stops with RATE_LIMITED. | `batchQuote` | tested (reviewer repros: a ticker that fails every request it is in, HTTP 500, gives `["Zqa Corp"]` as before, not `[]`; one 503 on the NYSE fallback keeps ZQA on NYSE, not TSE) |
 | C16 | With tickers whose every request fails, `batchQuote` returns exactly the pre-batching per-ticker answer (a model of the old code; also passes against it). | `batchQuote` | tested (100, up to 90 tickers) |
-| <a id="c17"></a>C17 | The built-in map is a guess: a string ticker that is mapped but has no data on its mapped exchange is looked up on the other `FALLBACK_EXCHANGES` like an unmapped one (never re-asking the mapped exchange); an explicit `{symbol, exchange}` still never falls back. | `quote`, `batchQuote`, Orbi | **fixed in claude/followups** (Orbi report): stale entries (WMT, UAL mapped to NYSE while Google lists NASDAQ) got no quote, because mapped tickers counted as explicit. |
+| <a id="c17"></a>C17 | The built-in map is a guess: a string ticker that is mapped but has no data on its mapped exchange is looked up on the other `FALLBACK_EXCHANGES` like an unmapped one (never re-asking the mapped exchange); an explicit `{symbol, exchange}` still never falls back. Only an answered "no data" counts: see C18. | `quote`, `batchQuote`, Orbi | **fixed in claude/followups** (Orbi report): stale entries (WMT, UAL mapped to NYSE while Google lists NASDAQ) got no quote, because mapped tickers counted as explicit. |
+| <a id="c18"></a>C18 | A failed request (non-429 5xx, network error, timeout; swallowed per chunk by `batchQuote`, or a non-404 error page in `quote()`) is an outage, not a moved listing: a mapped ticker whose request failed is not looked up elsewhere. Unmapped tickers keep their fallback. | `batchQuote`, `quote` | tested: 90 mapped tickers in an outage send 3 requests (as main; the first C17 draft sent 376), stalled requests time out together (3, not ~210 serial timeouts), one transient 500 never turns bare SHOP/RY into SHOP:TSE / RY:NYSE, a 503 page is `NO_DATA` with no fallback while a 404 page falls back. |

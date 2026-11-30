@@ -226,7 +226,7 @@ test("C13 financials() and indices() send one RPC each and parse the recorded pa
 
 test("C14 batched fallbacks: each unknown ticker resolves to its first listing in FALLBACK_EXCHANGES order, in one round per exchange", async () => {
   const unknownSym = fc.stringMatching(/^[A-Z]{3,4}$/).filter(s => resolveExchange(s) === null);
-  const homes = fc.uniqueArray(fc.constantFrom("NASDAQ", "NYSE", "NYSEARCA", "TSE", "OTCMKTS"), { maxLength: 3 });
+  const homes = fc.uniqueArray(fc.constantFrom("NASDAQ", "NYSE", "NYSEARCA", "TSE", "OTCMKTS", "BATS"), { maxLength: 3 });
   const tickerArb = fc.tuple(unknownSym, homes);
   await fc.assert(fc.asyncProperty(fc.uniqueArray(tickerArb, { minLength: 1, maxLength: 50, selector: t => t[0] }), fc.boolean(), async (ts, known) => {
     const listings: Listing[] = ts.flatMap(([s, hs]) => hs.map(h => ({
@@ -237,10 +237,10 @@ test("C14 batched fallbacks: each unknown ticker resolves to its first listing i
     try {
       const inputs = [...(known ? ["AAPL"] : []), ...ts.map(t => t[0])];
       const out = await batchQuote(inputs);
-      const order: string[] = ["NASDAQ", "NYSE", "NYSEARCA", "TSE", "OTCMKTS"];
+      const order: string[] = ["NASDAQ", "NYSE", "NYSEARCA", "TSE", "OTCMKTS", "BATS"];
       const expected = [...(known ? ["Apple"] : []), ...ts.filter(t => t[1].length).map(([s, hs]) => `${s}@${order.find(o => (hs as string[]).includes(o))}`)];
       assert.deepEqual(out.map(q => q.name), expected);
-      assert.ok(server.calls.length <= 1 + Math.ceil(inputs.length / 40) * 4 + 1, `${server.calls.length} requests`);
+      assert.ok(server.calls.length <= 1 + Math.ceil(inputs.length / 40) * 5 + 1, `${server.calls.length} requests`);
     } finally { server.restore(); }
   }), { numRuns: Math.min(RUNS, 100) });
 });
@@ -284,7 +284,7 @@ test("C15 a failed fallback chunk is retried per ticker: one bad ticker or one t
 });
 
 test("C16 with persistently failing tickers, batchQuote gives exactly the pre-batching per-ticker answer", async () => {
-  const order = ["NASDAQ", "NYSE", "NYSEARCA", "TSE", "OTCMKTS"];
+  const order = ["NASDAQ", "NYSE", "NYSEARCA", "TSE", "OTCMKTS", "BATS"];
   const unknownSym = fc.stringMatching(/^[A-Z]{3,4}$/).filter(s => resolveExchange(s) === null);
   const tickerArb = fc.tuple(unknownSym, fc.uniqueArray(fc.constantFrom(...order), { maxLength: 3 }), fc.boolean());
   await fc.assert(fc.asyncProperty(fc.uniqueArray(tickerArb, { minLength: 1, maxLength: 90, selector: t => t[0] }), async (ts) => {
@@ -309,7 +309,7 @@ test("C16 with persistently failing tickers, batchQuote gives exactly the pre-ba
 });
 
 test("C17 the built-in map is a guess: a mapped ticker with no data on its mapped exchange falls back; an explicit exchange never does", async () => {
-  const order = ["NASDAQ", "NYSE", "NYSEARCA", "TSE", "OTCMKTS"];
+  const order = ["NASDAQ", "NYSE", "NYSEARCA", "TSE", "OTCMKTS", "BATS"];
   const mappedSym = fc.constantFrom("AAPL", "WMT", "UAL", "NET", "SNOW", "UBER", "JPM", "SPY", "RY", "ARKK");
   await fc.assert(fc.asyncProperty(mappedSym, fc.uniqueArray(fc.constantFrom(...order), { maxLength: 3 }), async (sym, homes) => {
     const mapped = resolveExchange(sym)!;
@@ -342,5 +342,67 @@ test("C17 the built-in map is a guess: a mapped ticker with no data on its mappe
   try {
     assert.deepEqual((await batchQuote(["WMT", "JPM"])).map(q => q.name), ["Walmart moved", "JPMorgan"]);
     assert.equal((await quote("wmt")).name, "Walmart moved");
+  } finally { server.restore(); }
+});
+
+/** 90 mapped tickers (the first wave is 3 requests), listed on their mapped exchange and on TSE. */
+const MAPPED90 = ["AAPL", "MSFT", "AMZN", "GOOGL", "GOOG", "META", "NVDA", "TSLA", "AVGO", "COST",
+  "NFLX", "AMD", "ADBE", "QCOM", "INTC", "CSCO", "TXN", "INTU", "AMAT", "ISRG",
+  "JPM", "V", "MA", "UNH", "JNJ", "PG", "HD", "XOM", "CVX", "BAC",
+  "ABBV", "LLY", "MRK", "PFE", "TMO", "ABT", "DHR", "DIS", "VZ", "T",
+  "CRM", "ACN", "IBM", "GE", "RTX", "UNP", "CAT", "DE", "BA", "LMT",
+  "SPY", "IVV", "VOO", "VTI", "DIA", "IWM", "XLK", "XLF", "XLV", "XLE",
+  "RY", "TD", "BNS", "BMO", "CM", "ENB", "TRP", "CNQ", "SU", "CP",
+  "QQQ", "TQQQ", "BND", "TLT", "SMH", "WMT", "UAL", "NET", "SNOW", "UBER",
+  "ARKK", "IEFA", "INDA", "GOVT", "KO", "PEP", "SHOP", "MCD", "SBUX", "NKE", "PYPL", "ABNB", "COIN"].filter(s => resolveExchange(s) !== null).slice(0, 90);
+
+test("C18 a failed first-wave request is an outage, not a moved listing: no fallback, no extra requests, no listing swap", async () => {
+  assert.equal(MAPPED90.length, 90);
+  const listings = MAPPED90.flatMap(s => [zq(s, resolveExchange(s)!, `${s} home`), zq(s, resolveExchange(s) === "TSE" ? "NYSE" : "TSE", `${s} elsewhere`)]);
+
+  // Outage: every request fails with HTTP 500. main sent 3 requests; so must this.
+  let server = installFakeFinance(listings, { status: () => 500 });
+  try {
+    assert.deepEqual(await batchQuote(MAPPED90), []);
+    assert.equal(server.calls.length, 3);
+  } finally { server.restore(); }
+
+  // Hang: every request stalls until its timeout. Still 3 requests (in parallel), not one
+  // serial timeout per ticker and exchange.
+  const original = globalThis.fetch;
+  let hung = 0;
+  globalThis.fetch = (async (_u: any, init: any = {}) => {
+    hung++;
+    return new Promise((_, reject) => init.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))));
+  }) as typeof fetch;
+  try {
+    const t0 = Date.now();
+    assert.deepEqual(await batchQuote(MAPPED90, { timeout: 50 }), []);
+    assert.equal(hung, 3);
+    assert.ok(Date.now() - t0 < 1000, `${Date.now() - t0} ms`);
+  } finally { globalThis.fetch = original; }
+
+  // One transient 500 on the first request: bare SHOP (mapped NASDAQ) and RY (mapped TSE) must not
+  // come back as SHOP:TSE (CAD) or RY:NYSE. main returned nothing for them; so does this.
+  server = installFakeFinance([zq("SHOP", "NASDAQ", "Shopify US"), zq("SHOP", "TSE", "Shopify CA"), zq("RY", "TSE", "RBC CA"), zq("RY", "NYSE", "RBC US"), zq("ZQX", "NYSE", "Zqx")]);
+  let first = true;
+  const unwrap = failWhen(() => { const f = first; first = false; return f; }, 500);
+  try {
+    // ZQX is unmapped: it keeps today's behaviour and is still found through the fallback.
+    assert.deepEqual((await batchQuote(["SHOP", "RY", "ZQX"])).map(q => q.name), ["Zqx"]);
+  } finally { unwrap(); server.restore(); }
+
+  // quote(): a failing page on the mapped exchange is NO_DATA without fallback requests,
+  // while a 404 page (Google answered: no such listing) does fall back.
+  server = installFakeFinance([zq("SHOP", "TSE", "Shopify CA")]);
+  const inner = globalThis.fetch;
+  globalThis.fetch = (async (u: any, init: any) => String(u).includes("/finance/quote/") ? new Response("", { status: 503 }) : inner(u, init)) as typeof fetch;
+  try {
+    await assert.rejects(quote("SHOP"), (e: any) => e.code === "NO_DATA");
+    assert.equal(server.calls.length, 1, "RPC only; the 503 page bypasses the fake");
+  } finally { globalThis.fetch = inner; server.restore(); }
+  server = installFakeFinance([zq("SHOP", "TSE", "Shopify CA")]);
+  try {
+    assert.equal((await quote("SHOP")).name, "Shopify CA");
   } finally { server.restore(); }
 });

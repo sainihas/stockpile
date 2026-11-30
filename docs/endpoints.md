@@ -170,7 +170,8 @@ logged out (user portfolio/watchlist lists).
 is a lazily loaded module not reachable from the page's controllers, and
 `/complete/search?client=finance-immersive` now returns web-search suggestions,
 not tickers. `resolve(symbol)` covers ticker resolution: it asks `gCvqoe` for
-the symbol on every candidate exchange in one request.
+the symbol on every candidate exchange (`FALLBACK_EXCHANGES`: NASDAQ, NYSE,
+NYSEARCA, TSE, OTCMKTS, BATS) in one request.
 
 **Dividends/splits history:** not exposed logged out (see `Q2T8Ce`/`iQvFbd`).
 The profile has the last ex-dividend date and the dividend yield.
@@ -323,7 +324,9 @@ tagged + 7 untagged). The count tops out near 23 tagged. Other first arguments
 (1, 3, 6, 7) return mostly general news, 4 and 0 fail with status 13, and
 extra trailing arguments change only the interleaving. `news(instrument)` asks
 `gCvqoe` for the kgId in the same POST and keeps the tagged articles; pairs
-(BTC-USD) come back tagged `""`, so they keep the whole feed.
+(BTC-USD) come back tagged `""`, so they keep the whole feed. Because only
+tagged articles are kept, a `limit` above about 20 returns fewer articles than
+asked (NVDA: 23 at n=30 or 50).
 
 MlXU3e `data[0][i]` = `[title, snippet, [ts], snippet, url, source, favicon, 0, ""]`.
 HacE5d `data[0][i]` = `[headline, summary, [[url, title, source, …], …]]`.

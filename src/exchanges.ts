@@ -151,4 +151,4 @@ export function resolveExchange(symbol: string): string | null {
  * Fallback exchanges to try in order when the ticker is not in the built-in map,
  * or its mapped exchange has no data.
  */
-export const FALLBACK_EXCHANGES = ["NASDAQ", "NYSE", "NYSEARCA", "TSE", "OTCMKTS"] as const;
+export const FALLBACK_EXCHANGES = ["NASDAQ", "NYSE", "NYSEARCA", "TSE", "OTCMKTS", "BATS"] as const;

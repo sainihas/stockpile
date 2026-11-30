@@ -181,7 +181,7 @@ All errors thrown are instances of `GFinanceError` with a `.code` property:
 
 ## Exchange Auto-Detection
 
-Built-in mappings for about 170 NASDAQ, 170 NYSE, 100 NYSEARCA, 15 BATS (Cboe) and 65 TSE tickers, checked against Google's listings on 2026-11-30. The map is a first guess: `quote()` and `batchQuote()` try a mapped ticker's exchange first and, when Google has no data there, try NASDAQ, NYSE, NYSEARCA, TSE and OTCMKTS like an unknown ticker. The other endpoints (`profile()`, `news()`, …) use the mapped exchange, or NASDAQ, as given.
+Built-in mappings for about 170 NASDAQ, 170 NYSE, 100 NYSEARCA, 15 BATS (Cboe) and 65 TSE tickers, checked against Google's listings on 2026-11-30. Unknown tickers try NASDAQ, NYSE, NYSEARCA, TSE, OTCMKTS and then BATS. The map is a first guess: `quote()` and `batchQuote()` try a mapped ticker's exchange first and, when Google answers with no data there, try the other exchanges like an unknown ticker. A failed request (HTTP 5xx, network error, timeout) is not "no data": a mapped ticker then gets no quote, as before, rather than another exchange's listing. The other endpoints (`profile()`, `news()`, …) use the mapped exchange, or NASDAQ, as given.
 
 Override with an explicit exchange. An explicit exchange is used as given: a symbol with no data there is not looked up on other exchanges.
 
@@ -213,7 +213,7 @@ Instruments can be stocks (`'AAPL'`, `'SHOP:TSE'`), ETFs and funds
 | `earningsDocuments(instrument)` | Latest earnings call slides, audio and transcript links |
 | `related(instrument)` | "People also search for" |
 | `insiderActivity(instrument)` | Insider (Form 4) and US Congress trades |
-| `news(instrument?)` / `headlines()` / `marketSummary()` | Instrument news (only the articles Google tags with the instrument; the whole feed when it tags none) or market news, headline strip, AI summary |
+| `news(instrument?)` / `headlines()` / `marketSummary()` | Instrument news (only the articles Google tags with the instrument; the whole feed when it tags none) or market news, headline strip, AI summary. Google tags at most about 20–23 articles per instrument, so a `limit` above that returns fewer. |
 | `marketMovers()` | Gainers, losers, most active |
 | `markets()` | Indices by region, currencies, crypto, futures |
 | `sectors()` | Sector indices |

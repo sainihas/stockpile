@@ -237,6 +237,26 @@ describe("prices / resolve", () => {
     assert.equal(typeof r[0].extendedPrice, "number");
   });
 
+  test("resolve asks every fallback exchange by default, BATS included (Cboe ETFs such as ARKK)", async () => {
+    // Answer only the BATS ref, with the recorded NVDA snapshot relabelled as ARKK:BATS.
+    const nv = FIXTURES.find((f) => f.rpcId === "gCvqoe" && JSON.stringify(f.args).includes("NVDA"))!;
+    respond = (calls) => {
+      const refs = (calls[0].args as any)[0] as any[];
+      const rows = refs.map((t) => {
+        if (t[1][1] !== "BATS") return [null, [5]];
+        const row = JSON.parse(JSON.stringify((nv.data as any)[0][0][0]));
+        row[1] = ["ARKK", "BATS"];
+        row[2] = "ARK Innovation ETF";
+        return [row];
+      });
+      return new Response(envelope([["wrb.fr", "gCvqoe", JSON.stringify([rows]), null, null, null, calls[0].index]]), { status: 200 });
+    };
+    const r = await resolve("arkk");
+    assert.equal(seen.length, 1);
+    assert.deepEqual((seen[0].calls[0].args as any)[0].map((t: any) => t[1][1]), ["NASDAQ", "NYSE", "NYSEARCA", "TSE", "OTCMKTS", "BATS"]);
+    assert.deepEqual(r.map((x) => `${x.symbol}:${x.exchange}`), ["ARKK:BATS"]);
+  });
+
   test("crypto pair snapshot", async () => {
     const [btc] = await prices(["BTC-USD"]);
     assert.equal(btc.symbol, "BTC");

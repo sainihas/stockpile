@@ -61,10 +61,12 @@ test("E5 symbols the source says collide with US listings are not mapped to TSE"
   for (const s of ["K", "T", "SHOP"]) assert.notEqual(resolveExchange(s), "TSE");
 });
 
-test("E6 FALLBACK_EXCHANGES has no duplicates and starts with the default guess, NASDAQ", () => {
+test("E6 FALLBACK_EXCHANGES has no duplicates, starts with the default guess NASDAQ, covers every mapped exchange and ends with BATS", () => {
   assert.equal(new Set(FALLBACK_EXCHANGES).size, FALLBACK_EXCHANGES.length);
   assert.equal(FALLBACK_EXCHANGES[0], "NASDAQ");
-  for (const ex of ORDER.filter((e) => e !== "BATS")) assert.ok((FALLBACK_EXCHANGES as readonly string[]).includes(ex));
+  for (const ex of ORDER) assert.ok((FALLBACK_EXCHANGES as readonly string[]).includes(ex));
+  // BATS is tried last: it adds a round only for tickers found nowhere else.
+  assert.equal(FALLBACK_EXCHANGES[FALLBACK_EXCHANGES.length - 1], "BATS");
 });
 
 test("E7 no symbol is listed twice within one set (exhaustive)", () => {

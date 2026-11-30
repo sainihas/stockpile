@@ -148,10 +148,15 @@ async function singleRpc(rpcId: string, inner: string, options?: QuoteOptions): 
 // Page scraping approach (single-ticker, gets real-time price)
 // ---------------------------------------------------------------------------
 
+/**
+ * Scrape the quote page. `answered` is false when the page itself failed
+ * (a non-2xx status other than 404), so "no data" cannot be told apart from
+ * an outage.
+ */
 async function fetchQuotePage(
   ticker: ResolvedTicker,
   options: QuoteOptions = {},
-): Promise<Quote | null> {
+): Promise<{ quote: Quote | null; answered: boolean }> {
   const ua = options.userAgent ?? DEFAULT_UA;
   const timeout = options.timeout ?? DEFAULT_TIMEOUT;
   const url = `${PAGE_BASE}/${ticker.symbol}:${ticker.exchange}`;
@@ -163,14 +168,15 @@ async function fetchQuotePage(
     if (res.status === 429) {
       throw new GFinanceError("Rate limited by Google Finance (HTTP 429)", "RATE_LIMITED");
     }
-    return res.ok ? res.text() : null;
+    if (res.ok) return res.text();
+    return res.status === 404 ? "" : null;
   });
-  if (html === null) return null;
+  if (html === null) return { quote: null, answered: false };
 
   const { price, fundamentals } = parseQuotePage(html);
-  if (!price) return null;
+  if (!price) return { quote: null, answered: true };
 
-  return buildQuote(fundamentals, price, ticker.symbol, ticker.exchange);
+  return { quote: buildQuote(fundamentals, price, ticker.symbol, ticker.exchange), answered: true };
 }
 
 // ---------------------------------------------------------------------------
@@ -246,13 +252,15 @@ async function executeRpcBatch(
  * `retrySingly`, a failed chunk is retried one request per ticker (in order,
  * inside the chunk's worker), so one bad ticker or one transient failure costs
  * only the tickers whose own request fails, as before batching. Errors of
- * requests left without an answer are added to `failures` when given.
+ * requests left without an answer are added to `failures` when given, and
+ * the keys of tickers whose request failed to `unanswered`.
  */
 async function fetchChunked(
   tickers: ResolvedTicker[],
   options?: QuoteOptions,
   retrySingly = false,
   failures?: unknown[],
+  unanswered?: Set<string>,
 ): Promise<Map<string, Quote>> {
   let rateLimited = false;
   const skipUnlessRateLimited = (err: unknown): Map<string, Quote> => {
@@ -269,6 +277,7 @@ async function fetchChunked(
       const merged = new Map<string, Quote>();
       if (!retrySingly || c.length < 2) {
         failures?.push(err);
+        for (const t of c) unanswered?.add(tickerKey(t));
         return merged;
       }
       for (const t of c) {
@@ -276,6 +285,7 @@ async function fetchChunked(
         const one = await executeRpcBatch([t], options).catch((e) => {
           const empty = skipUnlessRateLimited(e);
           failures?.push(e);
+          unanswered?.add(tickerKey(t));
           return empty;
         });
         for (const [k, v] of one) merged.set(k, v);
@@ -349,11 +359,14 @@ export async function quote(
     if (q) return q;
 
     // Fallback to page scrape
-    const pageQ = await fetchQuotePage(resolved, options);
-    if (pageQ) return pageQ;
+    const page = await fetchQuotePage(resolved, options);
+    if (page.quote) return page.quote;
 
-    // The built-in map is only a guess (listings move); an explicit exchange is not.
-    if (explicit) throw new GFinanceError(`No data returned for ${resolved.symbol}`, "NO_DATA");
+    // The built-in map is only a guess (listings move); an explicit exchange is
+    // not. Look elsewhere only when Google answered "no data" on the mapped
+    // exchange: a failing page is an outage, not a moved listing. (A failed RPC
+    // has already thrown.)
+    if (explicit || !page.answered) throw new GFinanceError(`No data returned for ${resolved.symbol}`, "NO_DATA");
     const failures: unknown[] = [];
     const [found] = await searchFallbackExchanges([resolved], true, options, failures);
     if (found) return found;
@@ -398,13 +411,21 @@ export async function batchQuote(
   if (tickers.length === 0) return [];
 
   const resolved = tickers.map(resolveTicker);
-  const merged = await fetchChunked(resolved, options);
+  const unanswered = new Set<string>();
+  const merged = await fetchChunked(resolved, options, false, undefined, unanswered);
   const quotes = resolved.map(t => merged.get(tickerKey(t)));
 
-  // Tickers not found whose exchange was guessed (any string: the built-in
-  // map is a guess too, and listings move): try the other fallback exchanges,
-  // batched per exchange. An explicit exchange is never re-resolved, as in quote().
-  const missing = tickers.flatMap((t, i) => (!quotes[i] && typeof t === "string" ? [i] : []));
+  // Tickers not found whose exchange was guessed: try the other fallback
+  // exchanges, batched per exchange. An unmapped ticker always does (as
+  // before). A mapped one (the map is a guess too, and listings move) only
+  // when Google answered its request with no data: after a failed request
+  // (5xx, network error, timeout) it is left out, so an outage costs no extra
+  // requests and never swaps in another exchange's listing. An explicit
+  // exchange is never re-resolved, as in quote().
+  const missing = tickers.flatMap((t, i) => (
+    !quotes[i] && typeof t === "string" &&
+    (resolveExchange(resolved[i].symbol) === null || !unanswered.has(tickerKey(resolved[i]))) ? [i] : []
+  ));
   if (missing.length > 0) {
     const found = await searchFallbackExchanges(missing.map(i => resolved[i]), true, options);
     missing.forEach((i, j) => { quotes[i] = found[j]; });

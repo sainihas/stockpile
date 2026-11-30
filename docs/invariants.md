@@ -11,8 +11,8 @@ here; **tested** = property-tested, no counterexample found (N = cases per `npm 
 fail, and are reported without failing the suite.
 
 Totals: 9 proven (E4, C2, C6 also property-tested), 24 tested, 13 counterexamples, of which 5 are fixed
-on `claude/speed-prune` (I5b, I7, I11b, I15b, C4), 5 on `claude/fixes` (C5, C9, C10, C11, C12) and 3
-remain open (I6b, I12b, I15c).
+on `claude/speed-prune` (I5b, I7, I11b, I15b, C4), 7 on `claude/fixes` (C5, C9, C10, C11, C12, I6b,
+I12b) and 1 remains open (I15c).
 
 ## Exchange map (`src/exchanges.ts`)
 
@@ -37,7 +37,7 @@ remain open (I6b, I12b, I15c).
 | I5a | `extractXh8wxfPrice` never throws on any JSON. | same | tested (1,000 mutations of the real payload) |
 | <a id="i5b"></a>I5b | `extractXh8wxfPrice` returns null or PriceData whose fields have their declared types. | `buildQuote` | **fixed in claude/speed-prune** (was COUNTEREXAMPLE): `[[[["/m/x",[[],"NASDAQ"],"n",0,"USD",[1,0,0]]]]]` gives `symbol: []`; `[1,"x"]` in slot 5 gives `change: "x"`. Impact: only on schema drift; see I7. |
 | I6 | `buildQuote` never throws and returns a well-typed Quote (finite numbers) for any fundamentals JSON with valid PriceData. | `quote`, `batchQuote`, page fallback | tested (600; generated numbers kept to \|x\| < 1e15. `round()` overflows to ±Infinity for \|x\| > ~1.8e306, out of scope: no real price is that large) |
-| <a id="i6b"></a>I6b | `buildQuote` never throws on fundamentals holding an object with its own `toString`/`valueOf` key. | same | **COUNTEREXAMPLE**: slot 0 = `{"toString":0}` throws `TypeError: Cannot convert object to primitive value` from `str()` (`String(obj)`). Found by I6 in about 1 run in 10, now its own `todo` test; I6 leaves such keys out. Impact: adversarial JSON only. |
+| <a id="i6b"></a>I6b | No parser throws on JSON objects with their own `toString`/`valueOf` keys. | `buildQuote`, `extractIndices`, `extractFinancials`, `parseRpcCallbacks` | **fixed in claude/fixes** (was COUNTEREXAMPLE): fundamentals slot 0 = `{"toString":0}` threw `TypeError: Cannot convert object to primitive value` from `str()` (`String(obj)`); `Number(obj)` in `num()` and the `founded` template had the same hole. `str()` now takes strings and finite numbers only, `num()`/`numOrNull()` only primitives; anything else reads as missing. Tested: every fundamentals slot, `hq` and `founded` parts, plus mutations with such objects for buildQuote, extractIndices, extractFinancials (600 each) and a callback index. |
 | <a id="i7"></a>I7 | `buildQuote(extractXh8wxfPrice(json))` never throws. | `executeRpcBatch` | **fixed in claude/speed-prune** (was COUNTEREXAMPLE): the I5b input throws `TypeError: ... toUpperCase is not a function`. Impact: inside `batchQuote` the error is swallowed per chunk, so one malformed ticker drops all 40 tickers of its chunk; `quote()` throws a non-`GFinanceError`. |
 | I8 | Prices are rounded to 2 dp; the rounding is idempotent. | display, consumers comparing prices | tested (200 + 1,000 doubles with \|x\| < 1e12; above that `x * 100` nears 2^53 and idempotence fails, e.g. -36532544051955.055, out of scope) |
 | I9 | Live price data wins over fundamentals for symbol, name, exchange, kgId. | Quote fields | tested (200) |
@@ -46,7 +46,7 @@ remain open (I6b, I12b, I15c).
 | <a id="i11b"></a>I11b | `extractFinancials` never throws on any JSON. | `financials` | **fixed in claude/speed-prune** (was COUNTEREXAMPLE): `[[[[null]]]]` throws `TypeError: Cannot read properties of null`. Impact: schema drift only. |
 | I11c | Recorded financials are unique and most-recent first (the CLI's `slice(0, 8)` shows "latest 8" because of this). The library does not sort; it relies on Google's order. | CLI `--financials` | tested (1 recorded payload, 112 quarters) |
 | I12a | `extractIndices` never throws; numbers finite. | `indices` | tested (1,000) |
-| <a id="i12b"></a>I12b | `extractIndices` symbol, exchange and name are strings. | `indices` | **COUNTEREXAMPLE**: an index entry `["", [true, 1], 5]` gives `symbol: true, exchange: 1, name: 5` (`d[1]?.[0] \|\| ""` keeps any truthy value). Found by the random test in about 1 run in 7. Impact: schema drift only. |
+| <a id="i12b"></a>I12b | `extractIndices` symbol, exchange and name are strings. | `indices` | **fixed in claude/fixes** (was COUNTEREXAMPLE): an index entry `["", [true, 1], 5]` gave `symbol: true, exchange: 1, name: 5` (`d[1]?.[0] \|\| ""` kept any truthy value). Non-string fields now read as `""` (as `priceFromTicker` does) and a non-array entry is skipped. tested (1,000 + the fixed repro) |
 | I12c | Recorded indices parse to .DJI, .INX, .IXIC, RUT, OSPTX. | README | tested (recorded) |
 | I13 | Recorded AAPL and SPY pages parse to the requested ticker with fundamentals; page ds:2 equals the xh8wxf payload. | page fallback in `quote` | tested (2 recorded pages) |
 | I14 | Page scrape and xh8wxf RPC give the same Quote for the same ticker data. | `quote` fallback consistency | tested (200) |

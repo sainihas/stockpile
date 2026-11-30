@@ -33,7 +33,7 @@ export function parseRpcCallbacks(raw: string): Array<{ rpcId: string; data: any
           results.push({
             rpcId: entry[1],
             data: payload,
-            index: entry[6] != null ? String(entry[6]) : "",
+            index: str(entry[6]),
           });
         } catch {}
       }
@@ -221,15 +221,23 @@ function extractFundamentalsFromPage(blocks: string[]): any[] | null {
 // Quote building
 // ---------------------------------------------------------------------------
 
+/**
+ * A number from a primitive (number, numeric string, boolean), as Number() reads it.
+ * Objects and arrays are never converted: Number() would call their own
+ * toString/valueOf, which a hostile payload can make throw.
+ */
+function toNumber(val: unknown): number {
+  const t = typeof val;
+  return t === "number" || t === "string" || t === "boolean" ? Number(val) : NaN;
+}
+
 function num(val: any, fallback: number = 0): number {
-  if (val === null || val === undefined) return fallback;
-  const n = Number(val);
+  const n = toNumber(val);
   return Number.isFinite(n) ? n : fallback;
 }
 
 function numOrNull(val: any): number | null {
-  if (val === null || val === undefined) return null;
-  const n = Number(val);
+  const n = toNumber(val);
   return Number.isFinite(n) ? n : null;
 }
 
@@ -237,9 +245,11 @@ function strOr(val: any, fallback: string): string {
   return typeof val === "string" ? val : fallback;
 }
 
+/** A string as is, a finite number as its decimal string, anything else `fallback` (never String() on an object). */
 function str(val: any, fallback: string = ""): string {
-  if (val === null || val === undefined) return fallback;
-  return String(val);
+  if (typeof val === "string") return val;
+  if (typeof val === "number" && Number.isFinite(val)) return String(val);
+  return fallback;
 }
 
 function round(n: number, decimals: number): number {
@@ -288,11 +298,10 @@ export function buildQuote(
   }
 
   let founded: string | null = null;
-  if (Array.isArray(f[4]) && f[4][0]) {
-    const y = f[4][0];
-    const m = f[4][1] ? String(f[4][1]).padStart(2, "0") : "01";
-    const d = f[4][2] ? String(f[4][2]).padStart(2, "0") : "01";
-    founded = `${y}-${m}-${d}`;
+  const y = Array.isArray(f[4]) && f[4][0] ? str(f[4][0]) : "";
+  if (y) {
+    const part = (v: any) => (v && str(v) ? str(v).padStart(2, "0") : "01");
+    founded = `${y}-${part(f[4][1])}-${part(f[4][2])}`;
   }
 
   const peRatio = numOrNull(f[16]);
@@ -418,13 +427,14 @@ export function extractIndices(data: any): MarketIndex[] {
 
   for (const idx of indices) {
     const d = idx?.[1]?.[0];
-    if (!d) continue;
+    if (!Array.isArray(d)) continue;
 
     const priceArr = d[5];
     results.push({
-      symbol: d[1]?.[0] || "",
-      exchange: d[1]?.[1] || "",
-      name: d[2] || "",
+      // Only strings are accepted; anything else reads as missing, as in priceFromTicker.
+      symbol: strOr(d[1]?.[0], ""),
+      exchange: strOr(d[1]?.[1], ""),
+      name: strOr(d[2], ""),
       price: numOrNull(priceArr?.[0]) ?? 0,
       change: numOrNull(priceArr?.[1]) ?? 0,
       changePercent: numOrNull(priceArr?.[2]) ?? 0,

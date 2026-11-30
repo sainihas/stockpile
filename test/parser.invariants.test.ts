@@ -72,18 +72,18 @@ const mutatedArb = (base: any, junkArb: fc.Arbitrary<unknown> = fc.jsonValue()) 
 /** Largest magnitude a generated number may have where finiteness or rounding is asserted (see I6, I8). */
 const MAX_MAGNITUDE = 1e15;
 
-/**
- * JSON with realistic numbers (|x| < MAX_MAGNITUDE; larger ones are folded in) and no own
- * `toString`/`valueOf` keys, which are a separate known COUNTEREXAMPLE (I6b).
- */
+/** JSON with realistic numbers (|x| < MAX_MAGNITUDE; larger ones are folded in). */
 const realisticJsonArb = fc.jsonValue().map(function fold(v: any): any {
   if (typeof v === "number") return v % MAX_MAGNITUDE;
   if (Array.isArray(v)) return v.map(fold);
-  if (v && typeof v === "object") {
-    return Object.fromEntries(Object.entries(v).filter(([k]) => k !== "toString" && k !== "valueOf").map(([k, x]) => [k, fold(x)]));
-  }
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fold(x)]));
   return v;
 });
+
+/** JSON objects whose own toString/valueOf make String()/Number() throw (see I6b). */
+const HOSTILE: any[] = JSON.parse('[{"toString":0},{"valueOf":[]},{"toString":{},"valueOf":false}]');
+const hostileJsonArb = fc.oneof(realisticJsonArb, fc.constantFrom(...HOSTILE),
+  fc.array(fc.oneof(fc.constantFrom(...HOSTILE), fc.integer()), { maxLength: 6 }));
 
 // ---------------------------------------------------------------------------
 // I1-I3 parseRpcCallbacks
@@ -178,14 +178,29 @@ test("I6 buildQuote never throws and returns a well-typed Quote for any fundamen
     }), { numRuns: RUNS * 3 });
 });
 
-test("I6b buildQuote never throws on fundamentals holding an object with its own toString/valueOf key",
-  { todo: "COUNTEREXAMPLE docs/invariants.md#i6b" }, () => {
-    for (const bad of [{ toString: 0 }, { valueOf: [] }]) {
-      const f = clone(REAL.hqgpwd[0][0]);
-      f[0] = bad;
-      buildQuote(f, null, "X", "NASDAQ");
+test("I6b buildQuote never throws on fundamentals holding objects with their own toString/valueOf keys", () => {
+  const base = REAL.hqgpwd[0][0];
+  for (const bad of HOSTILE) {
+    for (let i = 0; i < base.length; i++) {
+      const f = clone(base);
+      f[i] = bad;
+      assertWellTypedQuote(buildQuote(f, null, "X", "NASDAQ"));
+      if (Array.isArray(f[3]) || i === 3 || i === 4) {
+        f[3] = [bad, bad, bad, bad, bad];
+        f[4] = [bad, bad, bad];
+        assertWellTypedQuote(buildQuote(f, null, "X", "NASDAQ"));
+      }
     }
-  });
+  }
+  fc.assert(fc.property(mutatedArb(base, hostileJsonArb), fc.option(priceDataArb, { nil: null }), (f, p) => {
+    if (Array.isArray(f)) assertWellTypedQuote(buildQuote(f, p, "X", "NASDAQ"));
+  }), { numRuns: RUNS * 3 });
+  // The same objects in the other parsers' input.
+  fc.assert(fc.property(mutatedArb(REAL.xhdx2e, hostileJsonArb), v => { extractIndices(v); }), { numRuns: RUNS * 3 });
+  fc.assert(fc.property(mutatedArb(REAL.pr8h2e, hostileJsonArb), v => { extractFinancials(v); }), { numRuns: RUNS * 3 });
+  const env = `)]}'\n\n${JSON.stringify([["wrb.fr", "x", "[]", null, null, null, HOSTILE[0]]])}\n`;
+  assert.deepEqual(parseRpcCallbacks(env).map(c => c.index), [""]);
+});
 
 test("I7 buildQuote(price from any xh8wxf JSON) never throws", () => {
     fc.assert(fc.property(mutatedArb(REAL.xh8wxf), v => {
@@ -296,8 +311,7 @@ test("I12a extractIndices never throws and returns well-typed indices for any JS
   }), { numRuns: RUNS * 5 });
 });
 
-test("I12b extractIndices string fields are strings for any mutation of the real payload",
-  { todo: "COUNTEREXAMPLE docs/invariants.md#i12b" }, () => {
+test("I12b extractIndices string fields are strings for any mutation of the real payload", () => {
     const v = clone(REAL.xhdx2e);
     v[0][0][1][0][1][0] = ["", [true, 1], 5];
     for (const i of extractIndices(v)) for (const k of ["symbol", "exchange", "name"] as const) assert.equal(typeof i[k], "string", k);

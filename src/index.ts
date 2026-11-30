@@ -48,3 +48,7 @@ export type { ChartOptions } from "./hub.js";
 export { callRpc, callRpcs, decodeBatch, toInstrumentRef, HUB_RPC_ENDPOINT } from "./rpc.js";
 export type { RpcCall, RpcResult } from "./rpc.js";
 export type * from "./hub-types.js";
+
+// Earnings calls: history with files, transcripts, generated highlights and questions.
+export { earningsCalls, earningsTranscript, earningsCallHighlights, earningsCallQuestions, parseQuarter } from "./earnings-calls.js";
+export type * from "./earnings-types.js";

@@ -234,6 +234,49 @@ the caller's IP country. Besides the codes above these functions can throw
 `AUTH_REQUIRED` (signed-in-only RPC), `RPC_ERROR` (Google rejected the call)
 and `INVALID_ARGUMENT` (e.g. an unknown chart window).
 
+## Earnings calls
+
+Transcripts, call files and Google's generated call summaries. Nothing here
+needs a login; the files are on `files.quartr.com`, linked by Google.
+
+| Function | Returns |
+|---|---|
+| `earningsCalls(instrument)` | About 12 past quarters, newest first: results (as `earnings()`) plus slides and other PDFs, audio, transcript JSON and live-transcript links |
+| `earningsTranscript(instrument, { quarter?, source? })` | One call as structured text: metadata, speaker turns (name, role, company, timestamps) split into prepared remarks and Q&A, and a plain-text rendering |
+| `earningsCallHighlights(instrument)` | Google's generated highlights of the latest call, attributed to speakers, with the second they refer to; investor takeaways |
+| `earningsCallQuestions(instrument)` | Google's generated earnings insights with their web sources, and suggested analyst questions |
+
+```typescript
+import { earningsTranscript, earningsCalls } from 'stockpile';
+
+const latest = await earningsTranscript('AAPL');            // Google's transcript, every speaker named
+console.log(latest.text);                                   // plain text with sections and timestamps
+const qa = latest.turns.filter((t) => t.section === 'qa');
+
+const old = await earningsTranscript('AAPL', { quarter: '2025Q3' }); // or { fiscalYear: 2025, fiscalQuarter: 3 }
+const calls = await earningsCalls('MSFT');
+console.log(calls[0].files?.slidesUrl);
+```
+
+- The latest call comes from Google's own transcript in the same request as
+  the call list (about 60 KB). Earlier quarters download the finished Quartr
+  transcript (about 1 MB, one more request); its speakers are numbered, so
+  names, roles and analysts' firms are inferred from the call itself
+  ("our next question is from … of …", "my name is …", hand-offs) and marked
+  `attribution: "inferred"`. When there is no finished file the raw live
+  transcript is used (`source: "quartr-live"`).
+- `source` forces one of `google`, `quartr-json`, `quartr-live`.
+- Highlights, insights and questions are machine-generated text and typed as
+  such (`generated: true`); insights carry the sources they cite.
+- Google answers `[]` to the first request for an instrument it has not
+  served recently. These functions then ask once more after 1.5 s
+  (`coldRetry: false` turns that off).
+- Throws `NO_DATA` when there is no transcript (ETFs, funds, an unknown
+  quarter) and `INVALID_ARGUMENT` for a malformed quarter.
+
+CLI: `stockpile calls AAPL`, `stockpile transcript AAPL [2025Q3] [--source=quartr-json]`,
+`stockpile call-highlights AAPL`; add `--json` for the structured result.
+
 ## Disclaimer
 
 This package uses Google Finance's internal RPC endpoint. It is **not** an official Google API. Use at your own risk. Google may change or restrict this endpoint at any time.

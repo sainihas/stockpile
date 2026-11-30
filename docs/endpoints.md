@@ -112,6 +112,10 @@ calling them.
 | `YTM9q` | `[T]` | Analyst consensus/targets/ratings (TipRanks) | `analystRatings` |
 | `XxQsbd` | `[[T],1]` | Earnings history + next quarters with estimates | `earnings` |
 | `Iaiw6c` | `[T]` | Latest earnings call: slides PDF, audio, transcript JSON (Quartr) | `earningsDocuments` |
+| `Iaiw6c` | `[T,null,null,null,null,true]` | The same plus Google's speaker-attributed transcript | `earningsTranscript` |
+| `wKsYyb` | `[T]` | Earnings rows + call files for about 12 quarters | `earningsCalls`, `earningsTranscript` |
+| `Xs5i3b` | `[T]` | Generated call highlights (speaker, second) and takeaways | `earningsCallHighlights` |
+| `wj5Bh` | `[T]` | Generated earnings insights with web sources; suggested analyst questions | `earningsCallQuestions` |
 | `SICF5d` | `[T,4]` | "People also search for" | `related` |
 | `K5Y6Xb` | `[T]` | Insider (Form 4) trades, Congress trades and holders | `insiderActivity` |
 | `kA4MVd` | `[5,n,[T]]` / `[2,n]` / `[9,n,[T]]` | Instrument news / general news / (empty: likely press releases) | `news` |
@@ -131,13 +135,11 @@ calling them.
 | `dlNq8b` | `[[T...],1,1,1]` | Watchlist row: open/high/low/price/volume/market cap/sector per instrument | Overlaps `prices` + `profile`; layout in §3.9 |
 | `gXxkFd` | `[[sym,exch]]` | 11 unlabelled ratios, e.g. AAPL `0.1742, 0.7352, 0.0906, 8.36, 0.3707, 0.4907, 0.1387, 23.2, 273.25, 120, 0.449` | Meanings not identifiable with confidence |
 | `TNo8E` | `[T]` | Peers with snapshot + latest earnings row | Overlaps `related` |
-| `wKsYyb` | `[T]` | Earnings rows + call documents for many quarters | Same rows as `XxQsbd` + `Iaiw6c` |
 | `G0MEK` | `[[T]]` | ~80 notable price-move days: `[[y,m,d], close, move%, …, [ts]]` | Remaining fields unclear |
 | `BS00rc` | `[[T]]` | `[[T, price, [2.57, 3.9, 14.74, 31.71]]]` | Four unlabelled numbers |
 | `in0BVc` | `[[T]]` | Sparkline SVG for an instrument | Presentation only |
 | `BnM5id` | `[[T]]` | AI "key themes" for an instrument with tags | Generated text |
 | `Ax3cwd` | `[T]` | AI stock analysis: score (82), bullet points with source refs | Generated text |
-| `Xs5i3b`, `wj5Bh` | `[T]` | AI earnings-call highlights and analyst-question suggestions | Generated text |
 | `VJmbOc` | `[]` | Trending stories with linked news and YouTube videos | Generated text |
 | `Zvz1Ne` | `[]` | Suggested research prompts | Generated text |
 | `WSMzXb` | `[]` | ~675 most-viewed instruments (`T` list, starts EUR-USD, NVDA, AMZN) | Ids only; feed them to `prices` |
@@ -160,7 +162,13 @@ logged out (user portfolio/watchlist lists).
   `[null,"apple"]`): `FIUB6e KBuyif R1FS4e SWybaf UiF3od dHLwAe h4bZCf jTTdY trMqMc`.
 - Status 3 for every shape tried: `gW50Cc jh6Pzf zKAP2e BRUjf`; `sGfd0e`
   answers 13 to `["apple",null,10]` (takes a string, shape unknown).
-- Status 13 / HTTP 500 to `[]`: `JodwH UWArxc dfsaGc XB3kn xuuV8d ziPdZc`;
+- `JodwH` is `FinanceHubService/GetEarningsTranscript`, a server-streaming
+  RPC (request `[T, cursor]`, response tokens `[start, end, text, paragraphId,
+  name, role, company]`, cursor, done flags). Over batchexecute it answers
+  HTTP 500 / status 13 to `[T,"0"]`, `[T,0]`, `[T]`, with or without `rt=c`.
+  `Iaiw6c` with its transcript flag returns the same tokens for the latest
+  call, so it is not needed.
+- Status 13 / HTTP 500 to `[]`: `UWArxc dfsaGc XB3kn xuuV8d ziPdZc`;
   `Qjk8t` returned HTTP 502.
 - `Q2T8Ce [T]`, `iQvFbd [T]` are requested by every quote page but returned
   `[]` for AAPL, SPY, VFIAX, .INX, BTC-USD and USD-CAD (dividends/splits
@@ -369,11 +377,69 @@ HacE5d `data[0][i]` = `[headline, summary, [[url, title, source, …], …]]`.
   9 date, 10 value, 11 shares, 12 currency, 13 SEC Form 4 URL.
 - `[6]`–`[8]` opaque page tokens for the three lists (paging args not found).
 
-### 3.12 Earnings documents (Iaiw6c)
+### 3.12 Earnings documents (Iaiw6c, wKsYyb)
 
-`data[0][0]` = `[[sym,exch], fy, fq, null, [[[null,null,pdfUrl], type]…],
+Call row (`Iaiw6c` `data[0][0]`, `wKsYyb` `data[1][i]`):
+`[[sym,exch], fy, fq, transcript, [[[null,null,pdfUrl], type]…],
 audioHls, audioHls, audioFile, streamPlaylist, transcriptJson, liveTranscriptJsonl,
-internalPath]`; URLs are on `files.quartr.com`.
+internalPath]`; URLs are on `files.quartr.com` with `?ref=R29vZ2xl` ("Google"),
+fetched logged-out without cookies. Rows older than about a year have 11
+fields (no internal path).
+
+- Document `type`: `3` lives under `conference-calls/` (slide decks; several
+  per call for NVDA and MSFT, none for Apple), `2` is the earnings release (PDF
+  title `EX-99.1`), `1` and `4` follow the 10-Q and 10-K (4 only in fourth
+  quarters). Canadian banks add 6, 8, 10, 11, 12 and 0; not identified.
+- `transcript` (index 3) is `null` unless the request sets index 5 to `true`
+  (`[T,null,null,null,null,true]`, what the page's call panel sends). Then it
+  is `[[ [start, end, text, paragraphId, speakerName, speakerRole,
+  speakerCompany], … ]]`, one entry per paragraph, seconds on the same clock
+  as Quartr's transcript JSON. The operator is `"Operator"` with empty role
+  and company. AAPL Q4 2026: 122 paragraphs, 15 speakers, 64 KB. Only the
+  latest call has it: a fiscal year and quarter added at indexes 1-2 or 6-7
+  are ignored.
+- `wKsYyb` `data` = `[earningsRows, [callRow…]]` where `earningsRows` is the
+  `XxQsbd` layout (`[[row…]]`, §3.6), newest first, about 12 quarters (AAPL
+  2024 Q1 to 2026 Q4); match rows to call rows by fiscal year/quarter.
+
+**Cold replies.** The first request for an instrument Google has not served
+recently answers `[]` for `wKsYyb`, `Iaiw6c`, `Xs5i3b` and `wj5Bh` alike
+(MSFT, SHOP and RY on 2026-11-30); the same request a second later returns the
+payload. A warm instrument with no calls answers `[[]]` (`wKsYyb`) or `[]`
+(SPY). The library asks once more after 1.5 s when it gets the cold `[]`.
+
+**Quartr files** (fetched only from the URLs above, serially):
+
+| File | AAPL Q4 2026 | AAPL Q1 2024 | Layout |
+|---|---|---|---|
+| `transcriptJson` | 1.14 MB, 1.2 s | 1.05 MB, 1.1 s | `{version, event_id, company_id, transcript: {text, number_of_speakers, paragraphs: [{text, start, end, speaker, sentences: [{text, start, end, words: [{word, punctuated_word, start, end, confidence}]}]}]}}` |
+| `liveTranscriptJsonl` | 550 KB, 0.6 s, format 1.6 | 415 KB, 0.7 s, format 1.4 | `{"type":"start",…}`, then one word per line `{"s","e","p":paragraph,"t":word,"S":speaker}`, then `{"type":"end",…}` |
+
+- Speakers in both files are numbers only (no names).
+- Live format 1.6 adds `{"type":"section","name":"predicted-pre-call"|"predicted-speech"|"predicted-qna","s"|"e":sec}`
+  markers. They arrive after the words they cover, so sections are assigned
+  by time. The pre-call section holds hold music (with speaker labels) and can
+  end after the operator's opening has started.
+- Format 1.4 has no markers; music shows up as `[indiscernible]` words with
+  the recognised lyrics in `ot` and no speaker, plus some labelled words.
+- The live clock starts with the stream (AAPL Q4 2026: speech at 601 s), the
+  JSON and Google clocks at the call (Q&A at 1682.5 s in both).
+- All checked calls (AAPL, MSFT, NVDA, SHOP, RY; 12 quarters each) have a
+  `transcriptJson`; MSFT's three oldest quarters and RY 2025 Q4 have no live file.
+
+### 3.13 Generated call content (Xs5i3b, wj5Bh)
+
+- `Xs5i3b [T]` = `[[sym,exch], [highlight…], [takeaway…]]`; highlight
+  `[null, "", text, null, null, speakerName, speakerRole, speakerCompany, second]`,
+  takeaway `[null, title, text, null×5, second]`; `second` is on the Google
+  transcript clock. Latest call only (no quarter argument); `[[sym,exch]]`
+  alone before a company reports (RY on 2026-11-30). About 3.5 KB.
+- `wj5Bh [T]` = `[[insight…], [question…]]`; insight
+  `[null, title, text, [ref…], [[title, snippet, url, favicon, null, sourceName, ref]…]]`,
+  questions are plain strings (2 seen). Before a report the insights preview
+  the quarter (RY: "Analyst Q4 Estimates Signal Growth"); after it they
+  summarise results. 10-18 KB.
+- Both are generated by Google; the library types them `generated: true`.
 
 ## 4. Test fixtures
 
@@ -382,3 +448,9 @@ internalPath]`; URLs are on `files.quartr.com`.
 and lists are shortened; the statement vectors keep all 106 fields.
 `test/endpoints.test.ts` serves them through a fake `fetch` that decodes the
 real `f.req` body, so the tests also check the request arguments.
+
+`test/fixtures/earnings/` holds the earnings-call payloads (`wKsYyb`, `Iaiw6c`
+with and without the transcript flag, `Xs5i3b`, `wj5Bh`) and trimmed Quartr
+files (finished JSON for AAPL Q1 2024; live files in formats 1.4 and 1.6, with
+the hold music replaced by placeholder words). `test/earnings-calls.test.ts`
+serves both through one fake `fetch`.

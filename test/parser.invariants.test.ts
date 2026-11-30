@@ -222,6 +222,28 @@ test("I9 buildQuote prefers live price data over fundamentals for symbol, name, 
   }), { numRuns: RUNS });
 });
 
+test("I16 regressions from the batching/parser PR: numeric strings convert, non-array fundamentals, key order", () => {
+  // Finite numeric strings convert as before; only non-numeric values default to 0.
+  const t = clone(REAL.xh8wxf[0][0][0]);
+  t[5] = [10, "1.5", "-2.25"];
+  const p = extractXh8wxfPrice([[[t]]])!;
+  assert.equal(p.change, 1.5);
+  assert.equal(p.changePercent, -2.25);
+  t[5] = [10, "x", true];
+  const p2 = extractXh8wxfPrice([[[t]]])!;
+  assert.equal(p2.change, 0);
+  assert.equal(p2.changePercent, 1, "true converts like Number(true), as num() always did");
+  // Fundamentals that are not an array are ignored, not dereferenced.
+  for (const f of [undefined, 5, "x", {}]) assert.doesNotThrow(() => buildQuote(f as any, p, "X", "NASDAQ"));
+  // Key order of the pre-PR code: hq, sector, founded with fundamentals; hq, founded, sector without.
+  const head = ["symbol", "name", "description", "price", "open", "high", "low", "previousClose", "change", "changePercent",
+    "marketCap", "peRatio", "eps", "beta", "dividendYield", "volume", "avgVolume", "high52", "low52", "sharesOutstanding",
+    "currency", "exchange", "ceo", "employees", "hq"];
+  const tail = ["kgId", "afterHoursPrice", "afterHoursChange", "afterHoursChangePercent"];
+  assert.deepEqual(Object.keys(buildQuote(REAL.hqgpwd[0][0], p, "X", "NASDAQ")), [...head, "sector", "founded", ...tail]);
+  assert.deepEqual(Object.keys(buildQuote(null, p, "X", "NASDAQ")), [...head, "founded", "sector", ...tail]);
+});
+
 test("I10 buildQuoteFromRpc accepts all three nestings of the fundamentals array", () => {
   const f = REAL.hqgpwd[0][0];
   const a = buildQuoteFromRpc([[f]], "AAPL", "NASDAQ");

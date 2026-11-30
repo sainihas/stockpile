@@ -226,17 +226,36 @@ async function executeRpcBatch(
 
 /**
  * Fetch a batch of tickers in chunks of MAX_PER_BATCH, BATCH_CONCURRENCY at a
- * time. A chunk that fails is skipped; RATE_LIMITED stops everything.
+ * time. A chunk that fails is skipped; RATE_LIMITED stops everything. With
+ * `retrySingly`, a failed chunk is retried one request per ticker (in order,
+ * inside the chunk's worker), so one bad ticker or one transient failure costs
+ * only the tickers whose own request fails, as before batching.
  */
 async function fetchChunked(
   tickers: ResolvedTicker[],
   options?: QuoteOptions,
+  retrySingly = false,
 ): Promise<Map<string, Quote>> {
+  let rateLimited = false;
+  const skipUnlessRateLimited = (err: unknown): Map<string, Quote> => {
+    if (err instanceof GFinanceError && err.code === "RATE_LIMITED") {
+      rateLimited = true;
+      throw err;
+    }
+    return new Map<string, Quote>();
+  };
   const chunkResults = await pMap(
     chunk(tickers, MAX_PER_BATCH),
-    (c) => executeRpcBatch(c, options).catch((err) => {
-      if (err instanceof GFinanceError && err.code === "RATE_LIMITED") throw err;
-      return new Map<string, Quote>();
+    (c) => executeRpcBatch(c, options).catch(async (err) => {
+      skipUnlessRateLimited(err);
+      const merged = new Map<string, Quote>();
+      if (!retrySingly || c.length < 2) return merged;
+      for (const t of c) {
+        if (rateLimited) break;
+        const one = await executeRpcBatch([t], options).catch(skipUnlessRateLimited);
+        for (const [k, v] of one) merged.set(k, v);
+      }
+      return merged;
     }),
     BATCH_CONCURRENCY,
   );
@@ -262,7 +281,7 @@ async function searchFallbackExchanges(
   for (const exchange of FALLBACK_EXCHANGES) {
     const todo = pending.filter(i => !(skipOwn && tickers[i].exchange === exchange));
     if (todo.length === 0) continue;
-    const results = await fetchChunked(todo.map(i => ({ symbol: tickers[i].symbol, exchange })), options);
+    const results = await fetchChunked(todo.map(i => ({ symbol: tickers[i].symbol, exchange })), options, true);
     for (const i of todo) {
       const q = results.get(tickerKey({ symbol: tickers[i].symbol, exchange }));
       if (q && q.name) found[i] = q;

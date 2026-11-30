@@ -239,3 +239,66 @@ test("C14 batched fallbacks: each unknown ticker resolves to its first listing i
     } finally { server.restore(); }
   }), { numRuns: Math.min(RUNS, 100) });
 });
+
+/** Wrap the installed fake so a request fails with `status` when `fail(body)` says so. */
+function failWhen(fail: (body: string) => boolean, status: number): () => void {
+  const inner = globalThis.fetch;
+  globalThis.fetch = (async (u: any, init: any) =>
+    fail(decodeURIComponent(String(init?.body ?? ""))) ? new Response("", { status }) : inner(u, init)) as typeof fetch;
+  return () => { globalThis.fetch = inner; };
+}
+
+const zq = (symbol: string, exchange: string, name: string): Listing =>
+  ({ symbol, exchange, name, price: 1, change: 0, changePercent: 0, previousClose: 1, afterHours: null, fundamentals: true });
+
+test("C15 a failed fallback chunk is retried per ticker: one bad ticker or one transient error costs only its own lookups", async () => {
+  // A: any request holding BAD fails with HTTP 500. Before batching: ["Zqa Corp"].
+  let server = installFakeFinance([zq("ZQA", "NYSE", "Zqa Corp")]);
+  let unwrap = failWhen(b => b.includes("BAD"), 500);
+  try {
+    assert.deepEqual((await batchQuote(["ZQA", "BAD"])).map(q => q.name), ["Zqa Corp"]);
+  } finally { unwrap(); server.restore(); }
+
+  // B: one 503 on the first NYSE request holding ZQB. ZQA must stay on its NYSE listing, not move on to TSE.
+  server = installFakeFinance([zq("ZQA", "NYSE", "Zqa NYSE"), zq("ZQA", "TSE", "Zqa TSE"), zq("ZQB", "NYSE", "Zqb NYSE")]);
+  let failed = false;
+  unwrap = failWhen(b => !failed && b.includes('"NYSE\\"') && b.includes("ZQB") && (failed = true), 503);
+  try {
+    const names = (await batchQuote(["ZQA", "ZQB"])).map(q => q.name);
+    assert.equal(failed, true);
+    assert.equal(names[0], "Zqa NYSE");
+  } finally { unwrap(); server.restore(); }
+
+  // A 429 during the per-ticker retry still stops the lookup with RATE_LIMITED.
+  server = installFakeFinance([zq("ZQA", "NYSE", "Zqa Corp")]);
+  const unwrap429 = failWhen(b => b.includes('"NYSE\\"'), 429);
+  unwrap = failWhen(b => b.includes("BAD"), 500);
+  try {
+    await assert.rejects(batchQuote(["ZQA", "BAD"]), (e: any) => e.code === "RATE_LIMITED");
+  } finally { unwrap(); unwrap429(); server.restore(); }
+});
+
+test("C16 with persistently failing tickers, batchQuote gives exactly the pre-batching per-ticker answer", async () => {
+  const order = ["NASDAQ", "NYSE", "NYSEARCA", "TSE", "OTCMKTS"];
+  const unknownSym = fc.stringMatching(/^[A-Z]{3,4}$/).filter(s => resolveExchange(s) === null);
+  const tickerArb = fc.tuple(unknownSym, fc.uniqueArray(fc.constantFrom(...order), { maxLength: 3 }), fc.boolean());
+  await fc.assert(fc.asyncProperty(fc.uniqueArray(tickerArb, { minLength: 1, maxLength: 90, selector: t => t[0] }), async (ts) => {
+    const server = installFakeFinance(ts.flatMap(([s, hs]) => hs.map(h => zq(s, h, `${s}@${h}`))));
+    const bad = new Set(ts.filter(t => t[2]).map(t => t[0]));
+    const unwrap = failWhen(b => [...bad].some(s => b.includes(`"${s}\\"`)), 500);
+    try {
+      const out = (await batchQuote(ts.map(t => t[0]))).map(q => q.name);
+      // Pre-batching model: first wave in chunks of 40 (a chunk with a bad ticker fails whole); then each
+      // missing ticker alone on every fallback exchange but its guessed NASDAQ, a bad ticker's requests failing.
+      const expected: string[] = [];
+      ts.forEach(([s, hs, isBad], i) => {
+        const chunkBad = ts.slice(i - (i % 40), i - (i % 40) + 40).some(t => t[2]);
+        if (!chunkBad && hs.includes("NASDAQ")) { expected.push(`${s}@NASDAQ`); return; }
+        if (isBad) return;
+        const home = order.slice(1).find(o => hs.includes(o));
+        if (home) expected.push(`${s}@${home}`);
+      });
+      assert.deepEqual(out, expected);
+    } finally { unwrap(); server.restore(); }
+  }), { numRuns: Math.min(RUNS, 100) });
+});

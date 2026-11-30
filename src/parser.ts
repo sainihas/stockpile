@@ -98,12 +98,12 @@ function priceFromTicker(d: any): PriceData | null {
   if (!Array.isArray(priceArr) || typeof priceArr[0] !== "number") return null;
 
   const ahArr = d[16];    // [ah_price, ah_change, ah_change_pct, ...] or null
-  const change = numOr(priceArr[1], 0);
+  const change = num(priceArr[1], 0);
 
   return {
     price: priceArr[0],
     change,
-    changePercent: numOr(priceArr[2], 0),
+    changePercent: num(priceArr[2], 0),
     previousClose: typeof d[7] === "number" ? d[7] : priceArr[0] - change,
     symbol: strOr(d[1]?.[0], ""),
     exchange: strOr(d[1]?.[1], ""),
@@ -233,10 +233,6 @@ function numOrNull(val: any): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-function numOr(val: any, fallback: number): number {
-  return typeof val === "number" && Number.isFinite(val) ? val : fallback;
-}
-
 function strOr(val: any, fallback: string): string {
   return typeof val === "string" ? val : fallback;
 }
@@ -277,8 +273,8 @@ export function buildQuote(
   const previousClose = priceInfo?.previousClose ?? (fundamentals ? num(fundamentals[8]) : 0);
 
   // Fundamentals shorter than 25 slots are ignored; every slot then reads as missing.
-  const full = fundamentals !== null && fundamentals.length >= 25;
-  const f: any[] = full ? fundamentals : [];
+  const full = Array.isArray(fundamentals) && fundamentals.length >= 25;
+  const f: any[] = full ? fundamentals! : [];
 
   let hq: HQLocation | null = null;
   if (Array.isArray(f[3]) && f[3].length >= 4) {
@@ -329,8 +325,10 @@ export function buildQuote(
     ceo: str(f[5]) || null,
     employees: numOrNull(f[6]),
     hq,
-    sector: f.length > 71 && typeof f[71] === "string" ? f[71] : null,
-    founded,
+    // Key order as before: sector then founded with fundamentals, founded then sector without.
+    ...(full
+      ? { sector: f.length > 71 && typeof f[71] === "string" ? f[71] : null, founded }
+      : { founded, sector: null }),
     kgId: priceInfo?.kgId || str(f[0]) || null,
     afterHoursPrice: priceInfo?.afterHoursPrice ?? null,
     afterHoursChange: priceInfo?.afterHoursChange ?? null,

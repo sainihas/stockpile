@@ -10,7 +10,7 @@ here; **tested** = property-tested, no counterexample found (N = cases per `npm 
 **COUNTEREXAMPLE** = a failing input exists. Counterexample tests are marked `todo`: they run,
 fail, and are reported without failing the suite.
 
-Totals: 9 proven (E4, C2, C6 also property-tested), 21 tested, 13 counterexamples, of which 5 are fixed
+Totals: 9 proven (E4, C2, C6 also property-tested), 24 tested, 13 counterexamples, of which 5 are fixed
 on `claude/speed-prune` (I5b, I7, I11b, I15b, C4) and 8 remain open (C5, C9, C10, C11, C12, I6b, I12b, I15c).
 
 ## Exchange map (`src/exchanges.ts`)
@@ -52,6 +52,7 @@ on `claude/speed-prune` (I5b, I7, I11b, I15b, C4) and 8 remain open (C5, C9, C10
 | I15a | `parseQuotePage` never throws. | page fallback | tested (600) |
 | <a id="i15b"></a>I15b | `parseQuotePage` returns PriceData whose fields have their declared types. | `buildQuote`, public `parseQuotePage` | **fixed in claude/speed-prune** (was COUNTEREXAMPLE): slot 5 `[p, null, …]` gives `change: null`, `[p, "1.5", …]` gives `change: "1.5"` (then `previousClose` NaN). `buildQuote` hides the null case (`?? 0`) but not the string case. |
 | <a id="i15c"></a>I15c | `parseQuotePage` time is near-linear in the input. | page fallback | **COUNTEREXAMPLE**: `"AF_initDataCallback({key: 'ds:1', data:[1]"` repeated: 4.2 KB 98 ms, 8.4 KB 971 ms, 44 KB > 2 min (cubic backtracking in the `AF_initDataCallback` regex). Real pages (1.4 MB) parse in 3-9 ms, also with `sideChannel` renamed or the page truncated, so only adversarial input triggers it. |
+| I16 | Parser behaviour kept from before the batching PR: finite numeric strings in the price array convert (`"1.5"` -> 1.5), non-numeric values give 0; non-array fundamentals are ignored; Quote keys keep their old order (hq, sector, founded with fundamentals; hq, founded, sector without). | `quote`, `batchQuote`, consumers that serialise quotes | tested (fixed cases) |
 
 ## Client (`src/client.ts`)
 
@@ -71,3 +72,5 @@ on `claude/speed-prune` (I5b, I7, I11b, I15b, C4) and 8 remain open (C5, C9, C10
 | <a id="c12"></a>C12 | Distinct inputs never share a result slot. | C1 | **COUNTEREXAMPLE**: `{symbol:"A:B", exchange:"C"}` and `{symbol:"A", exchange:"B:C"}` share key `A:B:C`, so both get the second's quote. Impact: none in practice (no real symbol or exchange contains `:`; the CLI splits on it). |
 | C13 | `financials`/`indices` send one RPC each and parse the recorded payloads. | public API | tested |
 | C14 | Batched fallbacks: every unknown ticker resolves to its first listing in `FALLBACK_EXCHANGES` order, with one round of requests per exchange. The results half also passes against the pre-batching code (300 cases), so batching changed request count, not answers. | `batchQuote` | tested (100) |
+| C15 | A non-429 failure of a batched fallback chunk costs only the tickers whose own request fails: the chunk is retried one request per ticker on the same exchange, and a 429 during the retry still stops with RATE_LIMITED. | `batchQuote` | tested (reviewer repros: a ticker that fails every request it is in, HTTP 500, gives `["Zqa Corp"]` as before, not `[]`; one 503 on the NYSE fallback keeps ZQA on NYSE, not TSE) |
+| C16 | With tickers whose every request fails, `batchQuote` returns exactly the pre-batching per-ticker answer (a model of the old code; also passes against it). | `batchQuote` | tested (100, up to 90 tickers) |

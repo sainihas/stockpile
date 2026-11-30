@@ -19,14 +19,21 @@ const VERSION = "2.0.0";
 
 const args = process.argv.slice(2);
 
-// Subcommands (chart, news, movers, ...) live in ./commands.ts.
-if (args.length > 0 && COMMANDS.has(args[0])) {
-  runCommand(args).then((code) => process.exit(code));
+// Subcommands (chart, news, movers, ...) live in ./commands.ts. They are
+// matched in lowercase only, so `stockpile NEWS` still quotes the ticker NEWS;
+// `stockpile quote <tickers...>` always takes the quote path.
+// exitCode (not process.exit) lets piped stdout drain past the 64 KiB pipe buffer.
+if (args[0] === "quote") {
+  legacy(args.slice(1));
+} else if (args.length > 0 && COMMANDS.has(args[0])) {
+  runCommand(args).then((code) => {
+    process.exitCode = code;
+  });
 } else {
-  legacy();
+  legacy(args);
 }
 
-function legacy() {
+function legacy(args: string[]) {
   let jsonMode = false;
   let financialsMode = false;
   let indicesMode = false;

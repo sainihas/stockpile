@@ -54,7 +54,7 @@ import type {
   Statements,
 } from "./hub-types.js";
 
-function label(ref: InstrumentRef): string {
+function label(ref: { symbol: string; exchange: string | null; quote: string | null }): string {
   return ref.exchange !== null ? `${ref.symbol}:${ref.exchange}` : `${ref.symbol}-${ref.quote}`;
 }
 
@@ -69,7 +69,8 @@ function label(ref: InstrumentRef): string {
  *
  * @example
  * ```ts
- * const [usdcad, btc, spx] = await prices(['USD-CAD', 'BTC-USD', '.INX:INDEXSP']);
+ * const snaps = await prices(['USD-CAD', 'BTC-USD', '.INX:INDEXSP']);
+ * const btc = snaps.find((s) => s.symbol === 'BTC' && s.quote === 'USD');
  * ```
  */
 export async function prices(inputs: InstrumentInput[], options?: HubOptions): Promise<PriceSnapshot[]> {
@@ -92,7 +93,7 @@ export async function prices(inputs: InstrumentInput[], options?: HubOptions): P
  *
  * @example
  * ```ts
- * const listings = await resolve('SHOP'); // SHOP:NYSE, SHOP:TSE
+ * const listings = await resolve('SHOP'); // SHOP:NASDAQ, SHOP:TSE
  * ```
  */
 export async function resolve(
@@ -137,7 +138,8 @@ function chartArgs(refs: InstrumentRef[], window: ChartWindow, candles: boolean)
  *
  * @example
  * ```ts
- * const [aapl, msft] = await charts(['AAPL', 'MSFT'], '1Y');
+ * const series = await charts(['AAPL', 'MSFT'], '1Y'); // unknown instruments are left out
+ * const msft = series.find((s) => s.symbol === 'MSFT');
  * ```
  */
 export async function charts(
@@ -147,24 +149,42 @@ export async function charts(
 ): Promise<ChartSeries[]> {
   if (inputs.length === 0) return [];
   const refs = inputs.map(toInstrumentRef);
-  if (!options.candles) {
-    const data = await callRpc("c2u4wc", chartArgs(refs, window, false), options);
-    return parseChart(data, window, refs);
-  }
-  // Line points and candles are two calls; send them in one POST.
-  const [line, ohlc] = await callRpcs(
-    [
-      { rpcId: "c2u4wc", args: chartArgs(refs, window, false) },
-      { rpcId: "c2u4wc", args: chartArgs(refs, window, true) },
-    ],
-    options,
+  // Google drops unknown instruments from the reply and sends pairs without an
+  // id, so a pair can only be named by the call it came back from. Listings go
+  // in one call (their series carry [sym, exch]); each pair gets its own call.
+  // All calls share one POST.
+  const listings = refs.filter((r) => r.exchange !== null);
+  const pairs = refs.filter((r) => r.exchange === null);
+  const groups: InstrumentRef[][] = [...(listings.length ? [listings] : []), ...pairs.map((p) => [p])];
+  const variants = options.candles ? [false, true] : [false];
+  const calls = groups.flatMap((g) =>
+    variants.map((candles) => ({ rpcId: "c2u4wc", args: chartArgs(g, window, candles) })),
   );
-  const series = parseChart(unwrap(line, "c2u4wc"), window, refs);
-  const candleSeries = ohlc.status === null && ohlc.data ? parseChart(ohlc.data, window, refs) : [];
-  for (let i = 0; i < series.length; i++) {
-    series[i].candles = candleSeries[i]?.candles ?? [];
-  }
-  return series;
+  const results = await callRpcs(calls, options);
+
+  const found = new Map<string, ChartSeries>();
+  let failed: (typeof results)[number] | null = null;
+  groups.forEach((g, gi) => {
+    const line = results[gi * variants.length];
+    if (line.status !== null) {
+      failed ??= line;
+      return;
+    }
+    const series = line.data ? parseChart(line.data, window, g) : [];
+    if (options.candles) {
+      const ohlc = results[gi * variants.length + 1];
+      const candleSeries = ohlc.status === null && ohlc.data ? parseChart(ohlc.data, window, g) : [];
+      for (const s of series) {
+        const c = candleSeries.find((x) => x.symbol === s.symbol && x.exchange === s.exchange && x.quote === s.quote);
+        s.candles = c?.candles ?? [];
+      }
+    }
+    for (const s of series) found.set(label(s), s);
+  });
+  // One rejected instrument should not hide the others; only report Google's
+  // error (AUTH_REQUIRED / RPC_ERROR) when nothing came back at all.
+  if (found.size === 0 && failed) unwrap(failed, "c2u4wc");
+  return refs.map((r) => found.get(label(r))).filter((s): s is ChartSeries => s !== undefined);
 }
 
 /**

@@ -35,7 +35,7 @@ function resolveTicker(input: TickerInput): ResolvedTicker {
  * fetch or body-read failure NETWORK_ERROR; GFinanceErrors thrown by `read`
  * (RATE_LIMITED, HTTP_ERROR) pass through unchanged.
  */
-async function fetchWithTimeout<T>(
+export async function fetchWithTimeout<T>(
   url: string,
   init: RequestInit,
   timeout: number,

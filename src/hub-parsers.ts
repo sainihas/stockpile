@@ -37,6 +37,13 @@ const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
 const arr = (v: unknown): any[] => (Array.isArray(v) ? v : []);
 
 /**
+ * Highest field number accepted from a sparse JSPB object. Real messages here
+ * stay below ~110; the bound keeps a hostile `{"999999999":1}` from producing
+ * an array of a billion holes that would then be serialised as nulls.
+ */
+export const MAX_JSPB_FIELD = 1_000;
+
+/**
  * Normalise a JSPB message that may arrive as an array or as a sparse object
  * (`{"9":123,"17":"USD"}`, keys are 1-based field numbers). A trailing
  * extension object on an array is merged in the same way.
@@ -48,7 +55,7 @@ export function jspb(v: unknown): any[] {
       const out = v.slice(0, -1);
       for (const [k, val] of Object.entries(last)) {
         const i = Number(k) - 1;
-        if (Number.isInteger(i) && i >= 0 && out[i] == null) out[i] = val;
+        if (Number.isInteger(i) && i >= 0 && i < MAX_JSPB_FIELD && out[i] == null) out[i] = val;
       }
       return out;
     }
@@ -58,7 +65,7 @@ export function jspb(v: unknown): any[] {
     const out: any[] = [];
     for (const [k, val] of Object.entries(v)) {
       const i = Number(k) - 1;
-      if (Number.isInteger(i) && i >= 0) out[i] = val;
+      if (Number.isInteger(i) && i >= 0 && i < MAX_JSPB_FIELD) out[i] = val;
     }
     return out;
   }
@@ -68,10 +75,11 @@ export function jspb(v: unknown): any[] {
 /** `[2026,9,26]` -> "2026-09-26". */
 export function ymd(v: unknown): string | null {
   const a = arr(v);
-  if (typeof a[0] !== "number") return null;
-  const m = typeof a[1] === "number" ? a[1] : 1;
-  const d = typeof a[2] === "number" ? a[2] : 1;
-  return `${a[0]}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+  const y = num(a[0]);
+  if (y === null) return null;
+  const m = num(a[1]) ?? 1;
+  const d = num(a[2]) ?? 1;
+  return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
 }
 
 /**
@@ -80,8 +88,8 @@ export function ymd(v: unknown): string | null {
  */
 export function dateTime(v: unknown): { time: string; timestamp: number } | null {
   const a = arr(v);
-  if (typeof a[0] !== "number" || typeof a[1] !== "number" || typeof a[2] !== "number") return null;
-  const [y, mo, d] = a as number[];
+  const y = num(a[0]), mo = num(a[1]), d = num(a[2]);
+  if (y === null || mo === null || d === null) return null;
   const h = num(a[3]) ?? 0;
   const mi = num(a[4]) ?? 0;
   const s = num(a[5]) ?? 0;
@@ -91,6 +99,7 @@ export function dateTime(v: unknown): { time: string; timestamp: number } | null
   const ao = Math.abs(off);
   const time = `${p(y, 4)}-${p(mo)}-${p(d)}T${p(h)}:${p(mi)}:${p(s)}${sign}${p(ao / 3600)}:${p((ao % 3600) / 60)}`;
   const timestamp = Date.UTC(y, mo - 1, d, h, mi, s) - off * 1000;
+  if (!Number.isFinite(timestamp)) return null;
   return { time, timestamp };
 }
 
@@ -191,15 +200,28 @@ export function parseChart(
   refs: Array<{ symbol: string; exchange: string | null; quote: string | null }> = [],
 ): ChartSeries[] {
   const out: ChartSeries[] = [];
-  arr(arr(data)[0]).forEach((s: any, i: number) => {
-    // Listed instruments echo [sym, exch] at [0]; pairs send null there, so
-    // fall back to the instrument that was requested at the same position.
-    const id = arr(s?.[0]);
-    const ref = refs[i];
-    const isPair = id.length === 0 ? ref?.quote != null : false;
-    const symbol = id.length ? str(id[0]) : ref?.symbol ?? null;
-    if (!symbol) return;
-    const exchange = id.length ? str(id[1]) : ref?.exchange ?? null;
+  // Google drops instruments it does not know, so a series' position only
+  // identifies it when every requested instrument came back.
+  const series = arr(arr(data)[0]);
+  const positional = series.length === refs.length;
+  series.forEach((raw: unknown, i: number) => {
+    if (!Array.isArray(raw)) return;
+    const s = raw;
+    const name = str(s[7]) ?? "";
+    // Listed instruments echo [sym, exch] at [0]; pairs send null there.
+    const id = arr(s[0]);
+    let symbol = str(id[0]);
+    let exchange = str(id[1]);
+    let quote: string | null = null;
+    if (!symbol) {
+      const ref =
+        (positional ? refs[i] : undefined) ??
+        refs.find((r) => r.quote !== null && name.includes(`${r.symbol} / ${r.quote}`));
+      if (!ref || ref.quote === null) return;
+      symbol = ref.symbol;
+      exchange = null;
+      quote = ref.quote;
+    }
     const body = arr(arr(s[3])[0]);
     const rows = arr(body[2] ?? body[1]);
     const points: ChartPoint[] = [];
@@ -223,8 +245,8 @@ export function parseChart(
     out.push({
       symbol,
       exchange,
-      quote: isPair ? ref?.quote ?? null : null,
-      name: str(s[7]) ?? "",
+      quote,
+      name,
       currency: str(s[2]),
       window,
       intervalSeconds: num(s[8]),
@@ -606,7 +628,8 @@ export const MARKET_GROUPS: Record<number, MarketRegion> = {
 export function parseMarketOverview(data: unknown): MarketOverview {
   const out: MarketOverview = {};
   for (const g of arr(arr(data)[0])) {
-    const region = MARKET_GROUPS[arr(g)[0]];
+    const groupId = num(arr(g)[0]);
+    const region = groupId === null ? undefined : MARKET_GROUPS[groupId];
     if (!region) continue;
     const rows: PriceSnapshot[] = [];
     for (const e of arr(arr(g)[1])) {

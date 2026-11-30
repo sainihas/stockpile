@@ -507,3 +507,190 @@ describe("cli subcommands", () => {
     assert.equal(seen.length, 1);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Review fixes: dropped instruments, hostile payloads, piped CLI output
+// ---------------------------------------------------------------------------
+
+describe("multi-instrument identity", () => {
+  const btcChart = () => FIXTURES.find((f) => f.rpcId === "c2u4wc" && JSON.stringify(f.args).includes("BTC"))!.data;
+
+  test("charts never labels a series with a dropped instrument's name", async () => {
+    // Google omits ZZQXV from the listings call; BTC-USD comes back from its own call.
+    respond = (calls) =>
+      new Response(
+        envelope(
+          calls.map((c) => {
+            const isPair = JSON.stringify(c.args).includes('"BTC","USD"');
+            return ["wrb.fr", "c2u4wc", JSON.stringify(isPair ? btcChart() : [[]]), null, null, null, c.index];
+          }),
+        ),
+      );
+    const s = await charts(["ZZQXV", "BTC-USD"], "1M");
+    assert.equal(seen.length, 1, "one POST");
+    assert.deepEqual(
+      seen[0].calls.map((c) => c.args),
+      [
+        [[[null, ["ZZQXV", "NASDAQ"]]], 3],
+        [[[null, null, ["BTC", "USD"]]], 3],
+      ],
+    );
+    assert.equal(s.length, 1);
+    assert.equal(s[0].symbol, "BTC");
+    assert.equal(s[0].quote, "USD");
+  });
+
+  test("a positional fallback is only used when every instrument came back", async () => {
+    const { parseChart } = await import("../src/hub-parsers.js");
+    const one = btcChart();
+    const refs = [
+      { symbol: "ZZQXV", exchange: null, quote: "USD" },
+      { symbol: "BTC", exchange: null, quote: "USD" },
+    ];
+    // one series for two pair refs: not positional; matched by name "(BTC / USD)"
+    const r = parseChart(one, "1M", refs);
+    assert.equal(r.length, 1);
+    assert.equal(r[0].symbol, "BTC");
+    // nothing to match by -> left out rather than mislabelled
+    const anon = JSON.parse(JSON.stringify(one));
+    anon[0][0][7] = "Mystery";
+    assert.equal(parseChart(anon, "1M", refs).length, 0);
+  });
+
+  test("prices identifies rows from their own data when some are unknown", async () => {
+    // the recorded reply has two not-found rows ([null,[5]]) next to real ones
+    respond = (calls) => {
+      const f = FIXTURES.find((x) => x.rpcId === "gCvqoe" && JSON.stringify(x.args).includes("SHOP"))!;
+      return new Response(envelope([["wrb.fr", "gCvqoe", JSON.stringify(f.data), null, null, null, calls[0].index]]));
+    };
+    const p = await prices(["ZZZ:LON", "SHOP:NASDAQ", "SHOP:TSE"]);
+    assert.deepEqual(p.map((s) => `${s.symbol}:${s.exchange}`), ["SHOP:NASDAQ", "SHOP:TSE"]);
+  });
+});
+
+describe("hostile payloads", () => {
+  test("parsers and decodeBatch never throw on arbitrary JSON or object-like values", async () => {
+    const fc = (await import("fast-check")).default;
+    const P = await import("../src/hub-parsers.js");
+    const ref = { symbol: "AAPL", exchange: "NASDAQ", quote: null };
+    const pairRef = { symbol: "BTC", exchange: null, quote: "USD" };
+    const hostileLeaf = fc.oneof(
+      fc.constant({ toString: 1, valueOf: 2 }),
+      fc.constant(Object.create(null)),
+      fc.constant({ 999999999: 1, 5: "x" }),
+      fc.constant([Infinity, NaN, -0]),
+      fc.constant("x".repeat(50)),
+    );
+    const tree = fc.letrec((tie) => ({
+      node: fc.oneof(
+        { depthSize: "small" },
+        fc.jsonValue(),
+        hostileLeaf,
+        fc.array(tie("node"), { maxLength: 12 }),
+        fc.dictionary(fc.string({ maxLength: 4 }), tie("node"), { maxKeys: 4 }),
+      ),
+    })).node;
+    const parsers: Array<(d: unknown) => unknown> = [
+      (d) => P.parseSnapshot(d),
+      (d) => P.parseSnapshots(d),
+      (d) => P.parseChart(d, "1D", [ref, pairRef]),
+      (d) => P.parseChart(d, "1M"),
+      (d) => P.parseProfile(d, ref),
+      (d) => P.parseNews(d),
+      (d) => P.parseHeadlines(d),
+      (d) => P.parseMarketSummary(d),
+      (d) => P.parseAnalystRatings(d),
+      (d) => P.parseEarnings(d),
+      (d) => P.parseEarningsCalendar(d),
+      (d) => P.parseIpos(d),
+      (d) => P.parseEconomicCalendar(d),
+      (d) => P.parseMovers(d),
+      (d) => P.parseMarketOverview(d),
+      (d) => P.parseSectors(d),
+      (d) => P.parseRelated(d),
+      (d) => P.parseStatements(d),
+      (d) => P.parseStatementPeriod(2026, 1, d),
+      (d) => P.parseInsiderActivity(d),
+      (d) => P.parseEarningsDocuments(d),
+      (d) => P.jspb(d),
+      (d) => P.ymd(d),
+      (d) => P.dateTime(d),
+    ];
+    fc.assert(
+      fc.property(tree, (d) => {
+        for (const p of parsers) JSON.stringify(p(d)); // results must also serialise
+        // also wrapped at the depths the parsers index into
+        for (const p of parsers) JSON.stringify(p([[d]]));
+        for (const p of parsers) JSON.stringify(p([[[d]]]));
+      }),
+      { numRuns: Number(process.env.FC_RUNS ?? 300), seed: 20261130 },
+    );
+    fc.assert(
+      fc.property(tree, fc.string(), (d, idx) => {
+        const env = [["wrb.fr", "x", JSON.stringify(d), null, null, d, d], ["wrb.fr", "y", "{", null, null, [d], idx]];
+        decodeBatch(`)]}'\n\n${JSON.stringify(env)}\n`);
+        decodeBatch(JSON.stringify(d));
+      }),
+      { numRuns: Number(process.env.FC_RUNS ?? 300), seed: 20261130 },
+    );
+  });
+
+  test("specific hostile shapes from review", async () => {
+    const P = await import("../src/hub-parsers.js");
+    // object call index
+    const m = decodeBatch(envelope([["wrb.fr", "a", "[1]", null, null, null, { toString: 1 } as any]]));
+    assert.deepEqual(m.get("generic"), { rpcId: "a", data: [1], status: null });
+    // object group id
+    assert.deepEqual(P.parseMarketOverview([[[{ toString: 1 }, []]]]), {});
+    // null series with refs
+    assert.deepEqual(P.parseChart([[null]], "1D", [{ symbol: "BTC", exchange: null, quote: "USD" }]), []);
+    // huge sparse key is ignored instead of allocating ~1e9 holes
+    const v = P.jspb({ 999999999: 1, 3: "x" });
+    assert.ok(v.length <= P.MAX_JSPB_FIELD);
+    assert.ok(JSON.stringify(P.parseStatementPeriod(2026, 1, { 999999999: 1 }).raw).length < 20_000);
+  });
+});
+
+describe("cli process", () => {
+  test("large --json output survives a pipe (exitCode, not process.exit)", async () => {
+    const { spawn } = await import("node:child_process");
+    const cli = new URL("../bin/cli.js", import.meta.url);
+    const preload = new URL("./support/big-fetch.js", import.meta.url);
+    const child = spawn(process.execPath, ["--import", preload.href, cli.pathname, "markets", "--json"], {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const chunks: Buffer[] = [];
+    child.stdout.on("data", (c: Buffer) => chunks.push(c));
+    let err = "";
+    child.stderr.on("data", (c: Buffer) => (err += c));
+    const code: number = await new Promise((r) => child.on("close", r));
+    const out = Buffer.concat(chunks).toString("utf8");
+    assert.equal(code, 0, err);
+    assert.ok(out.length > 256 * 1024, `expected >256 KiB, got ${out.length}`);
+    const parsed = JSON.parse(out);
+    assert.equal(parsed.americas.length, 400);
+  });
+
+  test("`quote` passthrough and uppercase tickers take the quote path", async () => {
+    const { spawn } = await import("node:child_process");
+    const cli = new URL("../bin/cli.js", import.meta.url);
+    const run = (argv: string[]) =>
+      new Promise<string>((resolve) => {
+        // no network: a fetch stub that fails at once
+        const c = spawn(process.execPath, ["--import", "data:text/javascript,globalThis.fetch=async()=>{throw new TypeError('offline')}", cli.pathname, ...argv], {
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        let all = "";
+        c.stdout.on("data", (d: Buffer) => (all += d));
+        c.stderr.on("data", (d: Buffer) => (all += d));
+        c.on("close", () => resolve(all));
+      });
+    // the quote table header proves the legacy quote path ran (offline, so no rows)
+    for (const argv of [["quote", "news"], ["NEWS"]]) {
+      const out = await run(argv);
+      assert.match(out, /^Symbol\s+Price/, argv.join(" "));
+    }
+    // lowercase still reaches the news command
+    assert.match(await run(["news"]), /NETWORK_ERROR/);
+  });
+});

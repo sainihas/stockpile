@@ -53,6 +53,8 @@ npx stockpile calendar ipo
 npx stockpile --help        # all commands
 ```
 
+Commands are lowercase; a ticker that matches one still quotes in uppercase (`stockpile NEWS`) or with `stockpile quote news`.
+
 ## API
 
 ### `quote(ticker, options?): Promise<Quote>`
@@ -223,7 +225,8 @@ import { chart, statements, prices } from 'stockpile';
 const s = await chart('AAPL', '1Y', { candles: true });
 const fin = await statements('NVDA');
 console.log(fin.annual[0].cashFlow.freeCashFlow);
-const [usdcad, btc] = await prices(['USD-CAD', 'BTC-USD']);
+const snaps = await prices(['USD-CAD', 'BTC-USD']); // unknown instruments are left out
+const btc = snaps.find((q) => q.symbol === 'BTC' && q.quote === 'USD');
 ```
 
 Google picks the market for movers, the earnings calendar and general news from

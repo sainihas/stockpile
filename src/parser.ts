@@ -246,7 +246,7 @@ function strOr(val: any, fallback: string): string {
 }
 
 /** A string as is, a finite number as its decimal string, anything else `fallback` (never String() on an object). */
-function str(val: any, fallback: string = ""): string {
+export function str(val: any, fallback: string = ""): string {
   if (typeof val === "string") return val;
   if (typeof val === "number" && Number.isFinite(val)) return String(val);
   return fallback;

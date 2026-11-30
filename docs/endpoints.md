@@ -219,7 +219,10 @@ Window codes (verified by point spacing): `1` 1D (60 s), `2` 5D (1800 s),
 - Line: `[3][0][1]` = points `[[dt], [price, changeFromFirst, changeRatio, …], volume?]`.
 - OHLC (arg index 7 = 1): `[3][0][2]` = `[open, close, high, low, "ISO time", volume]`;
   5-minute for 1D, daily for 1M, weekly for 1Y. Mutual funds return none.
-- Pairs return `null` at `[0]`; match series to requests by position.
+- Pairs return `null` at `[0]`, and **unknown instruments are dropped**, so
+  positions do not line up with the request once anything is missing.
+  `charts()` sends listings in one call (identified by `[0]`) and each pair in
+  its own call, all in one POST.
 
 ```json
 [[[["AAPL","NASDAQ"],"/m/07zmbvf","USD",[[[1,[2026,11,30,9,30,null,null,[-18000]],[2026,11,30,16,null,null,null,[-18000]]],
@@ -283,13 +286,9 @@ when called with the old args `[[T]]`). Verified against Apple's fiscal Q2 2025
 | 103 | capital expenditure | -3,071M |
 | 104 / 105 | gross profit / cost of revenue | 44,867M / 50,492M |
 
-**Bug in the existing `financials()` (not changed here):** `extractFinancials`
-maps `peRatio` to idx 3 (net margin %), `grossProfit` to idx 7 (cost of
-revenue), `totalEquity` to idx 24 (current assets), `fcf` to idx 28 (cash from
-operations), `profitMargin` to idx 35 (a ratio) and `operatingMargin` to idx 36
-(current liabilities). `statements()` returns the corrected fields; fixing
-`financials()` changes its output and is left for a follow-up after the
-stacked parser PRs land.
+The old `financials()` mapped six of these slots wrongly (P/E from idx 3,
+gross profit from idx 7, equity from idx 24, FCF from idx 28, both margins from
+35/36); #6 corrected it on `main`. `statements()` exposes the full map above.
 
 ### 3.5 Analyst ratings (YTM9q)
 

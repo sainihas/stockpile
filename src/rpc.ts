@@ -8,7 +8,8 @@
  *   reply: )]}'  then chunks of JSON arrays holding
  *          ["wrb.fr","<rpcid>","<json payload>"|null,null,null,[<status>]|null,"<call index>"]
  */
-import { GFinanceError } from "./client.js";
+import { GFinanceError, fetchWithTimeout } from "./client.js";
+import { str } from "./parser.js";
 import type { HubOptions, InstrumentInput, InstrumentRef } from "./hub-types.js";
 import { resolveExchange } from "./exchanges.js";
 
@@ -50,7 +51,8 @@ export function decodeBatch(raw: string): Map<string, RpcResult> {
     if (!Array.isArray(env)) continue;
     for (const e of env) {
       if (!Array.isArray(e) || e[0] !== "wrb.fr" || typeof e[1] !== "string") continue;
-      const index = e[6] != null ? String(e[6]) : "generic";
+      // str() never coerces objects, so a hostile index cannot throw.
+      const index = str(e[6], "generic");
       let data: any = null;
       if (typeof e[2] === "string") {
         try {
@@ -60,7 +62,10 @@ export function decodeBatch(raw: string): Map<string, RpcResult> {
         }
       }
       const statusArr = e[5];
-      const status = Array.isArray(statusArr) && typeof statusArr[0] === "number" ? statusArr[0] : null;
+      const status =
+        Array.isArray(statusArr) && typeof statusArr[0] === "number" && Number.isFinite(statusArr[0])
+          ? statusArr[0]
+          : null;
       out.set(index, { rpcId: e[1], data, status });
     }
   }
@@ -73,17 +78,24 @@ export function encodeBatch(calls: RpcCall[]): string {
   return `f.req=${encodeURIComponent(JSON.stringify([items]))}`;
 }
 
-function looksBlocked(res: Response, text: string): boolean {
-  return (
-    res.url.includes("/sorry/") ||
-    /unusual traffic|captcha/i.test(text.slice(0, 5000)) && !text.startsWith(")]}'")
-  );
+interface RawReply {
+  status: number;
+  statusText: string;
+  ok: boolean;
+  url: string;
+  text: string;
+}
+
+function looksBlocked(r: RawReply): boolean {
+  if (r.url.includes("/sorry/")) return true;
+  return !r.text.startsWith(")]}'") && /unusual traffic|captcha/i.test(r.text.slice(0, 5000));
 }
 
 /**
  * Run RPC calls in one POST. Throws GFinanceError on transport failures
- * (TIMEOUT, NETWORK_ERROR, RATE_LIMITED, HTTP_ERROR); per-call failures are
- * returned as `status` so a batch can partly succeed.
+ * (TIMEOUT, NETWORK_ERROR, RATE_LIMITED, HTTP_ERROR) exactly like the rest of
+ * the client (shared fetchWithTimeout: the body read is inside the timeout);
+ * per-call failures are returned as `status` so a batch can partly succeed.
  */
 export async function callRpcs(calls: RpcCall[], options: HubOptions = {}): Promise<RpcResult[]> {
   if (calls.length === 0) return [];
@@ -94,12 +106,9 @@ export async function callRpcs(calls: RpcCall[], options: HubOptions = {}): Prom
   params.set("hl", options.hl ?? "en");
   if (options.gl) params.set("gl", options.gl);
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeout);
-  let res: Response;
-  let text: string;
-  try {
-    res = await fetch(`${HUB_RPC_ENDPOINT}?${params.toString()}`, {
+  const reply = await fetchWithTimeout<RawReply>(
+    `${HUB_RPC_ENDPOINT}?${params.toString()}`,
+    {
       method: "POST",
       headers: {
         "content-type": "application/x-www-form-urlencoded;charset=UTF-8",
@@ -108,25 +117,25 @@ export async function callRpcs(calls: RpcCall[], options: HubOptions = {}): Prom
         referer: "https://www.google.com/finance/",
       },
       body: encodeBatch(calls),
-      signal: controller.signal,
-    });
-    text = await res.text();
-  } catch (err: any) {
-    if (err instanceof GFinanceError) throw err;
-    if (err?.name === "AbortError") throw new GFinanceError("Request timed out", "TIMEOUT");
-    throw new GFinanceError(`Network error: ${err?.message ?? String(err)}`, "NETWORK_ERROR");
-  } finally {
-    clearTimeout(timer);
-  }
+    },
+    timeout,
+    async (res) => ({
+      status: res.status,
+      statusText: res.statusText,
+      ok: res.ok,
+      url: res.url ?? "",
+      text: await res.text(),
+    }),
+  );
 
-  if (res.status === 429 || looksBlocked(res, text)) {
+  if (reply.status === 429 || looksBlocked(reply)) {
     throw new GFinanceError("Rate limited by Google Finance (HTTP 429)", "RATE_LIMITED");
   }
-  if (!res.ok) {
-    throw new GFinanceError(`HTTP ${res.status}: ${res.statusText}`, "HTTP_ERROR");
+  if (!reply.ok) {
+    throw new GFinanceError(`HTTP ${reply.status}: ${reply.statusText}`, "HTTP_ERROR");
   }
 
-  const decoded = decodeBatch(text);
+  const decoded = decodeBatch(reply.text);
   return calls.map((c, i) => decoded.get(String(i + 1)) ?? { rpcId: c.rpcId, data: null, status: null });
 }
 

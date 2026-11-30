@@ -1,0 +1,221 @@
+/**
+ * Client invariants, run against an in-process fake of the endpoints
+ * (test/helpers.ts). Tests marked `todo` reproduce a COUNTEREXAMPLE from
+ * docs/invariants.md.
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fc from "fast-check";
+import { quote, batchQuote, financials, indices, GFinanceError, resolveExchange } from "../src/index.js";
+import type { TickerInput } from "../src/index.js";
+import { RUNS, installFakeFinance, listingArb, permuteArb, type Listing } from "./helpers.js";
+
+const KNOWN = ["AAPL", "MSFT", "JPM", "SPY", "RY", "NVDA", "KO", "XLK", "TD", "QQQ"];
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+function uniqueByKey(ls: Listing[]): Listing[] {
+  const seen = new Set<string>();
+  return ls.filter(l => { const k = `${l.symbol}:${l.exchange}`; if (seen.has(k)) return false; seen.add(k); return true; });
+}
+
+/** Listings that a TickerInput resolves to without fallback: known symbols or explicit exchanges. */
+const directListingArb = fc.oneof(
+  fc.constantFrom(...KNOWN).chain(s => listingArb(fc.constant(resolveExchange(s)!), fc.constant(s))),
+  listingArb(fc.constantFrom("NASDAQ", "NYSE", "TSE", "LON", "TYO")),
+);
+const asInput = (l: Listing): TickerInput =>
+  resolveExchange(l.symbol) === l.exchange ? l.symbol : { symbol: l.symbol, exchange: l.exchange };
+
+test("C1 batchQuote returns one quote per input, in input order, each built from its own callbacks (any response order / line split)", async () => {
+  await fc.assert(fc.asyncProperty(fc.array(directListingArb, { minLength: 1, maxLength: 12 }).map(uniqueByKey), permuteArb, async (ls, permute) => {
+    const server = installFakeFinance(ls, { permute });
+    try {
+      const out = await batchQuote(ls.map(asInput));
+      assert.equal(out.length, ls.length);
+      out.forEach((q, i) => {
+        assert.equal(q.symbol, ls[i].symbol);
+        assert.equal(q.exchange, ls[i].exchange);
+        assert.equal(q.price, round2(ls[i].price));
+        assert.equal(q.name, ls[i].name);
+        assert.equal(q.afterHoursPrice, ls[i].afterHours?.[0] ?? null);
+      });
+    } finally { server.restore(); }
+  }), { numRuns: RUNS });
+});
+
+test("C2 batchQuote sends ceil(n/40) requests, <=40 tickers each, unique indexes, every ticker exactly once, symbols round-trip", async () => {
+  const symArb = fc.string({ minLength: 1, maxLength: 8 }).filter(s => !s.includes(":"));
+  await fc.assert(fc.asyncProperty(fc.array(symArb, { minLength: 1, maxLength: 130 }), async (syms) => {
+    const inputs = syms.map(s => ({ symbol: s, exchange: "LON" }));
+    const server = installFakeFinance([]);
+    try {
+      await batchQuote(inputs);
+      // Explicit exchange + unknown symbol still triggers fallbacks (see C5); only count the first wave.
+      const firstWave = server.calls.slice(0, Math.ceil(inputs.length / 40));
+      const seen: string[] = [];
+      for (const c of firstWave) {
+        const items = c.items!;
+        assert.ok(items.length <= 80);
+        assert.equal(new Set(items.map(i => i[3])).size, items.length, "unique indexes");
+        for (const [rpcId, inner] of items) {
+          if (rpcId === "xh8wxf") seen.push(JSON.parse(inner)[0][0][1].join(":"));
+        }
+      }
+      assert.deepEqual(seen, inputs.map(t => `${t.symbol.toUpperCase()}:LON`));
+    } finally { server.restore(); }
+  }), { numRuns: Math.min(RUNS, 60) });
+});
+
+test("C3 batchQuote keeps at most 10 requests in flight", async () => {
+  const ls: Listing[] = Array.from({ length: 900 }, (_, i) => ({
+    symbol: `S${i}`, exchange: "LON", name: `n${i}`, price: 1, change: 0, changePercent: 0, previousClose: 1, afterHours: null, fundamentals: false,
+  }));
+  const server = installFakeFinance(ls, { delay: n => 5 + (n % 7) });
+  try {
+    const out = await batchQuote(ls.map(l => ({ symbol: l.symbol, exchange: l.exchange })));
+    assert.equal(out.length, 900);
+    assert.equal(server.calls.length, Math.ceil(900 / 40));
+    assert.ok(server.maxInFlight <= 10, `maxInFlight=${server.maxInFlight}`);
+    assert.ok(server.maxInFlight > 1);
+  } finally { server.restore(); }
+});
+
+test("C4 after a RATE_LIMITED chunk, batchQuote starts no new requests",
+  { todo: "COUNTEREXAMPLE docs/invariants.md#c4" }, async () => {
+    const ls: Listing[] = Array.from({ length: 40 * 30 }, (_, i) => ({
+      symbol: `S${i}`, exchange: "LON", name: "n", price: 1, change: 0, changePercent: 0, previousClose: 1, afterHours: null, fundamentals: false,
+    }));
+    const server = installFakeFinance(ls, { status: n => (n === 0 ? 429 : 200), delay: n => (n === 0 ? 0 : 20) });
+    try {
+      await assert.rejects(batchQuote(ls.map(l => ({ symbol: l.symbol, exchange: l.exchange }))), (e: any) => e.code === "RATE_LIMITED");
+      await new Promise(r => setTimeout(r, 300));
+      assert.ok(server.calls.length <= 10, `${server.calls.length} requests made after/around the 429`);
+    } finally { server.restore(); }
+  });
+
+test("C5 an explicit exchange is respected: batchQuote never answers with a listing from another exchange",
+  { todo: "COUNTEREXAMPLE docs/invariants.md#c5" }, async () => {
+    const unknown = fc.stringMatching(/^[A-Z]{3,5}$/).filter(s => resolveExchange(s) === null);
+    await fc.assert(fc.asyncProperty(listingArb(fc.constantFrom("NASDAQ", "NYSE"), unknown), async (l) => {
+      const server = installFakeFinance([{ ...l, fundamentals: true }]);
+      try {
+        const out = await batchQuote([{ symbol: l.symbol, exchange: "LON" }]);
+        for (const q of out) assert.equal(q.exchange, "LON");
+      } finally { server.restore(); }
+    }), { numRuns: 20 });
+  });
+
+test("C6 quote() and quote(lowercase) agree; quote({symbol, exchange}) uses that exchange", async () => {
+  await fc.assert(fc.asyncProperty(directListingArb, async (l) => {
+    const server = installFakeFinance([l]);
+    try {
+      const a = await quote(asInput(l));
+      const lower = asInput(l);
+      const b = await quote(typeof lower === "string" ? lower.toLowerCase() : { symbol: lower.symbol.toLowerCase(), exchange: lower.exchange.toLowerCase() });
+      assert.deepEqual(a, b);
+      assert.equal(a.exchange, l.exchange);
+      const [c] = await batchQuote([asInput(l)]);
+      assert.deepEqual(a, c);
+    } finally { server.restore(); }
+  }), { numRuns: Math.min(RUNS, 100) });
+});
+
+test("C7 quote() for a known ticker falls back to the quote page when the RPC has no data", async () => {
+  const { fixturePage } = await import("./helpers.js");
+  const server = installFakeFinance([], { page: (s, e) => (s === "AAPL" && e === "NASDAQ" ? fixturePage("AAPL") : null) });
+  try {
+    const q = await quote("AAPL");
+    assert.equal(q.symbol, "AAPL");
+    assert.equal(q.sector, "Information Technology");
+    assert.equal(server.calls.length, 2);
+    await assert.rejects(quote("MSFT"), (e: any) => e instanceof GFinanceError && e.code === "NO_DATA");
+  } finally { server.restore(); }
+});
+
+test("C8 HTTP failures map to the documented GFinanceError codes", async () => {
+  for (const [status, code] of [[429, "RATE_LIMITED"], [500, "HTTP_ERROR"], [403, "HTTP_ERROR"]] as const) {
+    const server = installFakeFinance([], { status: () => status });
+    try {
+      for (const call of [() => quote("AAPL"), () => financials("AAPL"), () => indices()]) {
+        await assert.rejects(call(), (e: any) => e instanceof GFinanceError && e.code === code);
+      }
+      if (status === 429) await assert.rejects(batchQuote(["AAPL"]), (e: any) => e.code === "RATE_LIMITED");
+      else assert.deepEqual(await batchQuote(["AAPL"]), []);
+    } finally { server.restore(); }
+  }
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () => { throw new TypeError("fetch failed"); }) as any;
+  try {
+    await assert.rejects(financials("AAPL"), (e: any) => e instanceof GFinanceError && e.code === "NETWORK_ERROR");
+  } finally { globalThis.fetch = original; }
+});
+
+/** A Response whose body stalls, and errors only when the request's signal aborts (as real fetch does). */
+function stallingFetch(kind: "stall" | "error") {
+  return (async (_url: any, init: any = {}) => {
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(")]}'\n"));
+        if (kind === "error") controller.error(new TypeError("terminated"));
+        init.signal?.addEventListener("abort", () => controller.error(new DOMException("aborted", "AbortError")));
+      },
+    });
+    return new Response(body, { status: 200 });
+  }) as typeof fetch;
+}
+
+test("C9 every error thrown by the public API is a GFinanceError (body read failures included)",
+  { todo: "COUNTEREXAMPLE docs/invariants.md#c9" }, async () => {
+    const original = globalThis.fetch;
+    globalThis.fetch = stallingFetch("error");
+    try {
+      for (const call of [() => quote("AAPL"), () => financials("AAPL"), () => indices()]) {
+        await assert.rejects(call(), (e: any) => e instanceof GFinanceError);
+      }
+    } finally { globalThis.fetch = original; }
+  });
+
+test("C10 options.timeout bounds the whole request, body included",
+  { todo: "COUNTEREXAMPLE docs/invariants.md#c10" }, async () => {
+    const original = globalThis.fetch;
+    globalThis.fetch = stallingFetch("stall");
+    try {
+      const outcome = await Promise.race([
+        indices({ timeout: 50 }).then(() => "resolved", (e: any) => e.code),
+        new Promise(r => setTimeout(() => r("still pending after 1 s"), 1000)),
+      ]);
+      assert.equal(outcome, "TIMEOUT");
+    } finally { globalThis.fetch = original; }
+  });
+
+test("C11 an unknown ticker while offline reports NETWORK_ERROR, not NOT_FOUND",
+  { todo: "COUNTEREXAMPLE docs/invariants.md#c11" }, async () => {
+    const original = globalThis.fetch;
+    globalThis.fetch = (async () => { throw new TypeError("fetch failed"); }) as any;
+    try {
+      await assert.rejects(quote("ZZZZQ"), (e: any) => e.code === "NETWORK_ERROR");
+    } finally { globalThis.fetch = original; }
+  });
+
+test("C12 distinct inputs never share a result slot (tickerKey is injective)",
+  { todo: "COUNTEREXAMPLE docs/invariants.md#c12" }, async () => {
+    const l: Listing = { symbol: "A", exchange: "B:C", name: "only-this", price: 1, change: 0, changePercent: 0, previousClose: 1, afterHours: null, fundamentals: false };
+    const server = installFakeFinance([l]);
+    try {
+      const out = await batchQuote([{ symbol: "A:B", exchange: "C" }, { symbol: "A", exchange: "B:C" }]);
+      assert.equal(out.filter(q => q.name === "only-this").length, 1);
+    } finally { server.restore(); }
+  });
+
+test("C13 financials() and indices() send one RPC each and parse the recorded payloads", async () => {
+  const server = installFakeFinance([]);
+  try {
+    const fin = await financials("aapl");
+    assert.ok(fin.length > 100);
+    assert.equal(fin[0].year, 2026);
+    const idx = await indices();
+    assert.equal(idx.length, 5);
+    assert.deepEqual(server.calls.map(c => c.items!.map(i => i[0])), [["Pr8h2e"], ["Xhdx2e"]]);
+    assert.deepEqual(JSON.parse(server.calls[0].items![0][1]), [[[null, ["AAPL", "NASDAQ"]]]]);
+  } finally { server.restore(); }
+});

@@ -44,7 +44,7 @@
     "build:esm": "tsc -p tsconfig.esm.json && chmod +x dist/esm/bin/cli.js",
     "build:cjs": "tsc -p tsconfig.cjs.json && echo '{\"type\":\"commonjs\"}' > dist/cjs/package.json",
     "prepublishOnly": "bun run build",
-    "test": "echo 'No test suite yet'"
+    "test": "tsc -p tsconfig.test.json && node --test '.test-build/test/*.test.js'"
   },
   "keywords": [
     "stockpile",
@@ -64,6 +64,7 @@
   },
   "devDependencies": {
     "@types/node": "^25.4.0",
+    "fast-check": "^4.11.0",
     "typescript": "^5.7.0"
   }
 }

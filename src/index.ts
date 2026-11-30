@@ -20,3 +20,31 @@ export type {
   ResolvedTicker,
 } from "./types.js";
 export type { PriceData } from "./parser.js";
+
+// FinHubUi endpoints (charts, profile, news, ratings, earnings, calendars, markets).
+export {
+  prices,
+  resolve,
+  chart,
+  charts,
+  profile,
+  statements,
+  analystRatings,
+  earnings,
+  earningsDocuments,
+  related,
+  insiderActivity,
+  news,
+  headlines,
+  marketSummary,
+  marketMovers,
+  markets,
+  sectors,
+  earningsCalendar,
+  ipoCalendar,
+  economicCalendar,
+} from "./hub.js";
+export type { ChartOptions } from "./hub.js";
+export { callRpc, callRpcs, decodeBatch, toInstrumentRef, HUB_RPC_ENDPOINT } from "./rpc.js";
+export type { RpcCall, RpcResult } from "./rpc.js";
+export type * from "./hub-types.js";

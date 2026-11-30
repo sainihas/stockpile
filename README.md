@@ -163,7 +163,7 @@ All errors thrown are instances of `GFinanceError` with a `.code` property:
 
 Built-in mappings for 500+ NASDAQ, 200+ NYSE, 100+ NYSEARCA ETFs, and 50+ TSE tickers. Unknown tickers try NASDAQ, NYSE, then NYSEARCA automatically.
 
-Override with an explicit exchange:
+Override with an explicit exchange. An explicit exchange is used as given: a symbol with no data there is not looked up on other exchanges.
 
 ```typescript
 await quote({ symbol: 'SAP', exchange: 'ETR' });  // Frankfurt

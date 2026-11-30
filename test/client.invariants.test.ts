@@ -50,8 +50,9 @@ test("C2 batchQuote sends ceil(n/40) requests, <=40 tickers each, unique indexes
     const server = installFakeFinance([]);
     try {
       await batchQuote(inputs);
-      // Explicit exchange + unknown symbol still triggers fallbacks (see C5); only count the first wave.
-      const firstWave = server.calls.slice(0, Math.ceil(inputs.length / 40));
+      // An explicit exchange is never re-resolved (C5), so these are all the requests.
+      assert.equal(server.calls.length, Math.ceil(inputs.length / 40));
+      const firstWave = server.calls;
       const seen: string[] = [];
       for (const c of firstWave) {
         const items = c.items!;
@@ -92,14 +93,16 @@ test("C4 after a RATE_LIMITED chunk, batchQuote starts no new requests", async (
     } finally { server.restore(); }
   });
 
-test("C5 an explicit exchange is respected: batchQuote never answers with a listing from another exchange",
-  { todo: "COUNTEREXAMPLE docs/invariants.md#c5" }, async () => {
+test("C5 an explicit exchange is respected: batchQuote never answers with a listing from another exchange", async () => {
     const unknown = fc.stringMatching(/^[A-Z]{3,5}$/).filter(s => resolveExchange(s) === null);
     await fc.assert(fc.asyncProperty(listingArb(fc.constantFrom("NASDAQ", "NYSE"), unknown), async (l) => {
       const server = installFakeFinance([{ ...l, fundamentals: true }]);
       try {
         const out = await batchQuote([{ symbol: l.symbol, exchange: "LON" }]);
-        for (const q of out) assert.equal(q.exchange, "LON");
+        // Same outcome as quote(): no quote (quote() throws NO_DATA), and no fallback requests.
+        assert.deepEqual(out, []);
+        assert.equal(server.calls.length, 1);
+        assert.deepEqual((await batchQuote([l.symbol])).map(q => q.exchange), [l.exchange], "a guessed exchange still falls back");
       } finally { server.restore(); }
     }), { numRuns: 20 });
   });
@@ -163,19 +166,18 @@ function stallingFetch(kind: "stall" | "error") {
   }) as typeof fetch;
 }
 
-test("C9 every error thrown by the public API is a GFinanceError (body read failures included)",
-  { todo: "COUNTEREXAMPLE docs/invariants.md#c9" }, async () => {
+test("C9 every error thrown by the public API is a GFinanceError (body read failures included)", async () => {
     const original = globalThis.fetch;
     globalThis.fetch = stallingFetch("error");
     try {
-      for (const call of [() => quote("AAPL"), () => financials("AAPL"), () => indices()]) {
-        await assert.rejects(call(), (e: any) => e instanceof GFinanceError);
+      for (const call of [() => quote("AAPL"), () => quote("ZZZZQ"), () => financials("AAPL"), () => indices()]) {
+        await assert.rejects(call(), (e: any) => e instanceof GFinanceError && e.code === "NETWORK_ERROR");
       }
+      assert.deepEqual(await batchQuote(["AAPL"]), [], "batchQuote still skips a failed chunk");
     } finally { globalThis.fetch = original; }
   });
 
-test("C10 options.timeout bounds the whole request, body included",
-  { todo: "COUNTEREXAMPLE docs/invariants.md#c10" }, async () => {
+test("C10 options.timeout bounds the whole request, body included", async () => {
     const original = globalThis.fetch;
     globalThis.fetch = stallingFetch("stall");
     try {
@@ -187,17 +189,20 @@ test("C10 options.timeout bounds the whole request, body included",
     } finally { globalThis.fetch = original; }
   });
 
-test("C11 an unknown ticker while offline reports NETWORK_ERROR, not NOT_FOUND",
-  { todo: "COUNTEREXAMPLE docs/invariants.md#c11" }, async () => {
+test("C11 an unknown ticker while offline reports NETWORK_ERROR, not NOT_FOUND", async () => {
     const original = globalThis.fetch;
     globalThis.fetch = (async () => { throw new TypeError("fetch failed"); }) as any;
     try {
-      await assert.rejects(quote("ZZZZQ"), (e: any) => e.code === "NETWORK_ERROR");
+      await assert.rejects(quote("ZZZZQ"), (e: any) => e instanceof GFinanceError && e.code === "NETWORK_ERROR");
     } finally { globalThis.fetch = original; }
+    // Unchanged: a lookup that every exchange answers is NOT_FOUND, and a 429 is RATE_LIMITED.
+    let server = installFakeFinance([]);
+    try { await assert.rejects(quote("ZZZZQ"), (e: any) => e.code === "NOT_FOUND"); } finally { server.restore(); }
+    server = installFakeFinance([], { status: () => 429 });
+    try { await assert.rejects(quote("ZZZZQ"), (e: any) => e.code === "RATE_LIMITED"); } finally { server.restore(); }
   });
 
-test("C12 distinct inputs never share a result slot (tickerKey is injective)",
-  { todo: "COUNTEREXAMPLE docs/invariants.md#c12" }, async () => {
+test("C12 distinct inputs never share a result slot (tickerKey is injective)", async () => {
     const l: Listing = { symbol: "A", exchange: "B:C", name: "only-this", price: 1, change: 0, changePercent: 0, previousClose: 1, afterHours: null, fundamentals: false };
     const server = installFakeFinance([l]);
     try {

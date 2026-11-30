@@ -29,21 +29,35 @@ function resolveTicker(input: TickerInput): ResolvedTicker {
   return { symbol: input.symbol.toUpperCase(), exchange: input.exchange.toUpperCase() };
 }
 
-async function fetchWithTimeout(
+/**
+ * Fetch `url` and run `read` on the response, all under one `timeout`: the
+ * timer covers the headers and the body. A timeout becomes TIMEOUT, any other
+ * fetch or body-read failure NETWORK_ERROR; GFinanceErrors thrown by `read`
+ * (RATE_LIMITED, HTTP_ERROR) pass through unchanged.
+ */
+async function fetchWithTimeout<T>(
   url: string,
   init: RequestInit,
   timeout: number,
-): Promise<Response> {
+  read: (res: Response) => Promise<T>,
+): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeout);
+  // Also bounds a body read on runtimes whose abort does not reach the body.
+  const timedOut = new Promise<never>((_, reject) => {
+    controller.signal.addEventListener("abort", () => reject(new GFinanceError("Request timed out", "TIMEOUT")), { once: true });
+  });
+  timedOut.catch(() => {});
 
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    const res = await fetch(url, { ...init, signal: controller.signal });
+    return await Promise.race([read(res), timedOut]);
   } catch (err: any) {
-    if (err.name === "AbortError") {
+    if (err instanceof GFinanceError) throw err;
+    if (controller.signal.aborted || err?.name === "AbortError") {
       throw new GFinanceError("Request timed out", "TIMEOUT");
     }
-    throw new GFinanceError(`Network error: ${err.message}`, "NETWORK_ERROR");
+    throw new GFinanceError(`Network error: ${err?.message ?? String(err)}`, "NETWORK_ERROR");
   } finally {
     clearTimeout(timer);
   }
@@ -114,13 +128,15 @@ async function postRpc(
   items: Array<[string, string, null, string]>,
   options: QuoteOptions = {},
 ): Promise<ReturnType<typeof parseRpcCallbacks>> {
-  const res = await fetchWithTimeout(RPC_ENDPOINT, {
+  const text = await fetchWithTimeout(RPC_ENDPOINT, {
     method: "POST",
     headers: rpcHeaders(options.userAgent ?? DEFAULT_UA),
     body: buildBatchBody(items),
-  }, options.timeout ?? DEFAULT_TIMEOUT);
-  checkRpcStatus(res);
-  return parseRpcCallbacks(await res.text());
+  }, options.timeout ?? DEFAULT_TIMEOUT, (res) => {
+    checkRpcStatus(res);
+    return res.text();
+  });
+  return parseRpcCallbacks(text);
 }
 
 /** Send a single RPC and return its payload, or undefined if none came back. */
@@ -140,18 +156,17 @@ async function fetchQuotePage(
   const timeout = options.timeout ?? DEFAULT_TIMEOUT;
   const url = `${PAGE_BASE}/${ticker.symbol}:${ticker.exchange}`;
 
-  const res = await fetchWithTimeout(url, {
+  const html = await fetchWithTimeout(url, {
     method: "GET",
     headers: { "user-agent": ua, "accept-language": "en-US,en;q=0.9" },
-  }, timeout);
+  }, timeout, async (res) => {
+    if (res.status === 429) {
+      throw new GFinanceError("Rate limited by Google Finance (HTTP 429)", "RATE_LIMITED");
+    }
+    return res.ok ? res.text() : null;
+  });
+  if (html === null) return null;
 
-  if (res.status === 429) {
-    throw new GFinanceError("Rate limited by Google Finance (HTTP 429)", "RATE_LIMITED");
-  }
-
-  if (!res.ok) return null;
-
-  const html = await res.text();
   const { price, fundamentals } = parseQuotePage(html);
   if (!price) return null;
 
@@ -165,9 +180,10 @@ async function fetchQuotePage(
 /**
  * Composite key for a ticker on a specific exchange.
  * Prevents collision when the same symbol is on multiple exchanges (e.g., SHOP on NASDAQ + TSE).
+ * JSON keeps it injective even when a symbol or exchange contains ":".
  */
 function tickerKey(t: ResolvedTicker): string {
-  return `${t.symbol}:${t.exchange}`;
+  return JSON.stringify([t.symbol, t.exchange]);
 }
 
 async function executeRpcBatch(
@@ -229,12 +245,14 @@ async function executeRpcBatch(
  * time. A chunk that fails is skipped; RATE_LIMITED stops everything. With
  * `retrySingly`, a failed chunk is retried one request per ticker (in order,
  * inside the chunk's worker), so one bad ticker or one transient failure costs
- * only the tickers whose own request fails, as before batching.
+ * only the tickers whose own request fails, as before batching. Errors of
+ * requests left without an answer are added to `failures` when given.
  */
 async function fetchChunked(
   tickers: ResolvedTicker[],
   options?: QuoteOptions,
   retrySingly = false,
+  failures?: unknown[],
 ): Promise<Map<string, Quote>> {
   let rateLimited = false;
   const skipUnlessRateLimited = (err: unknown): Map<string, Quote> => {
@@ -249,10 +267,17 @@ async function fetchChunked(
     (c) => executeRpcBatch(c, options).catch(async (err) => {
       skipUnlessRateLimited(err);
       const merged = new Map<string, Quote>();
-      if (!retrySingly || c.length < 2) return merged;
+      if (!retrySingly || c.length < 2) {
+        failures?.push(err);
+        return merged;
+      }
       for (const t of c) {
         if (rateLimited) break;
-        const one = await executeRpcBatch([t], options).catch(skipUnlessRateLimited);
+        const one = await executeRpcBatch([t], options).catch((e) => {
+          const empty = skipUnlessRateLimited(e);
+          failures?.push(e);
+          return empty;
+        });
         for (const [k, v] of one) merged.set(k, v);
       }
       return merged;
@@ -275,13 +300,14 @@ async function searchFallbackExchanges(
   tickers: ResolvedTicker[],
   skipOwn: boolean,
   options?: QuoteOptions,
+  failures?: unknown[],
 ): Promise<Array<Quote | undefined>> {
   const found: Array<Quote | undefined> = new Array(tickers.length);
   let pending = tickers.map((_, i) => i);
   for (const exchange of FALLBACK_EXCHANGES) {
     const todo = pending.filter(i => !(skipOwn && tickers[i].exchange === exchange));
     if (todo.length === 0) continue;
-    const results = await fetchChunked(todo.map(i => ({ symbol: tickers[i].symbol, exchange })), options, true);
+    const results = await fetchChunked(todo.map(i => ({ symbol: tickers[i].symbol, exchange })), options, true, failures);
     for (const i of todo) {
       const q = results.get(tickerKey({ symbol: tickers[i].symbol, exchange }));
       if (q && q.name) found[i] = q;
@@ -328,9 +354,12 @@ export async function quote(
     throw new GFinanceError(`No data returned for ${resolved.symbol}`, "NO_DATA");
   }
 
-  // Unknown ticker — try fallback exchanges via RPC
-  const [found] = await searchFallbackExchanges([resolved], false, options);
+  // Unknown ticker — try fallback exchanges via RPC. NOT_FOUND only when every
+  // exchange answered; otherwise report why a lookup failed (e.g. NETWORK_ERROR).
+  const failures: unknown[] = [];
+  const [found] = await searchFallbackExchanges([resolved], false, options, failures);
   if (found) return found;
+  if (failures.length > 0) throw failures[0];
 
   throw new GFinanceError(
     `Could not find ${resolved.symbol} on any exchange`,
@@ -365,9 +394,10 @@ export async function batchQuote(
   const merged = await fetchChunked(resolved, options);
   const quotes = resolved.map(t => merged.get(tickerKey(t)));
 
-  // Tickers not found whose symbol is not in the built-in map: try the
-  // fallback exchanges, batched per exchange.
-  const missing = resolved.flatMap((t, i) => (!quotes[i] && resolveExchange(t.symbol) === null ? [i] : []));
+  // Tickers not found whose exchange was guessed (a string not in the
+  // built-in map): try the fallback exchanges, batched per exchange. An
+  // explicit exchange is never re-resolved, as in quote().
+  const missing = tickers.flatMap((t, i) => (!quotes[i] && typeof t === "string" && resolveExchange(resolved[i].symbol) === null ? [i] : []));
   if (missing.length > 0) {
     const found = await searchFallbackExchanges(missing.map(i => resolved[i]), true, options);
     missing.forEach((i, j) => { quotes[i] = found[j]; });

@@ -129,7 +129,7 @@ export interface FakeOptions {
 }
 
 export function installFakeFinance(listings: Listing[], opts: FakeOptions = {}): FakeServer {
-  const byKey = new Map(listings.map(l => [`${l.symbol}:${l.exchange}`, l]));
+  const byKey = new Map(listings.map(l => [JSON.stringify([l.symbol, l.exchange]), l]));
   const original = globalThis.fetch;
   let inFlight = 0;
   let started = 0;
@@ -165,7 +165,7 @@ export function installFakeFinance(listings: Listing[], opts: FakeOptions = {}):
         const req = JSON.parse(inner);
         if (rpcId === "xh8wxf" || rpcId === "HqGpWd") {
           const [sym, ex] = req[0][0][1];
-          const l = byKey.get(`${sym}:${ex}`);
+          const l = byKey.get(JSON.stringify([sym, ex]));
           if (!l) return { rpcId, data: null, index };
           if (rpcId === "xh8wxf") return { rpcId, data: [[[priceArray(l)]]], index };
           return { rpcId, data: l.fundamentals ? [[fundArray(l)]] : [[]], index };

@@ -11,7 +11,8 @@ here; **tested** = property-tested, no counterexample found (N = cases per `npm 
 fail, and are reported without failing the suite.
 
 Totals: 9 proven (E4, C2, C6 also property-tested), 24 tested, 13 counterexamples, of which 5 are fixed
-on `claude/speed-prune` (I5b, I7, I11b, I15b, C4) and 8 remain open (C5, C9, C10, C11, C12, I6b, I12b, I15c).
+on `claude/speed-prune` (I5b, I7, I11b, I15b, C4), 5 on `claude/fixes` (C5, C9, C10, C11, C12) and 3
+remain open (I6b, I12b, I15c).
 
 ## Exchange map (`src/exchanges.ts`)
 
@@ -59,17 +60,17 @@ on `claude/speed-prune` (I5b, I7, I11b, I15b, C4) and 8 remain open (C5, C9, C10
 | ID | Invariant | Relied on by | Status |
 |---|---|---|---|
 | C1 | `batchQuote` returns one quote per found input, in input order, each from its own callbacks, whatever the response order or line split. | all consumers (Orbi zips results by symbol) | tested (200) |
-| C2 | n tickers -> ceil(n/40) requests, <= 40 tickers each, unique indexes per request, every ticker once, symbols round-trip through the form encoding. | batching | tested (60, up to 130 arbitrary-unicode tickers) + proven structurally (`chunk` steps by 40; `idx++`) |
+| C2 | n tickers -> ceil(n/40) requests (and no more for explicit exchanges, see C5), <= 40 tickers each, unique indexes per request, every ticker once, symbols round-trip through the form encoding. | batching | tested (60, up to 130 arbitrary-unicode tickers) + proven structurally (`chunk` steps by 40; `idx++`) |
 | C3 | At most 10 requests in flight. | rate-limit safety | tested (900 tickers, 23 requests, jittered latency) |
 | <a id="c4"></a>C4 | After a RATE_LIMITED chunk, no new requests start. | rate-limit safety | **fixed in claude/speed-prune** (was COUNTEREXAMPLE): 1,200 tickers, first request 429: `batchQuote` rejects after 1 request, but the other 9 workers keep going and all 30 requests are sent. Impact: up to 29 extra requests into a 429. |
-| <a id="c5"></a>C5 | An explicit `{symbol, exchange}` is respected by `batchQuote`. | CLI `SYM:EXCH`, Orbi | **COUNTEREXAMPLE**: `batchQuote([{symbol:"AAA", exchange:"LON"}])` with AAA only on NASDAQ returns the NASDAQ quote. The fallback check is `resolveExchange(symbol) === null`, not "exchange was guessed" as its comment says. `quote()` does respect it (`NO_DATA`). |
+| <a id="c5"></a>C5 | An explicit `{symbol, exchange}` is respected by `batchQuote`. | CLI `SYM:EXCH`, Orbi | **fixed in claude/fixes** (was COUNTEREXAMPLE): `batchQuote([{symbol:"AAA", exchange:"LON"}])` with AAA only on NASDAQ returned the NASDAQ quote, because the fallback check was `resolveExchange(symbol) === null`, not "exchange was guessed" as its comment says. Now only string inputs not in the built-in map fall back; an explicit exchange that has no data gives no quote (and no fallback requests), as `quote()` gives `NO_DATA`. |
 | C6 | `quote(x)`, `quote(lower(x))` and `batchQuote([x])[0]` agree. | consumers | tested (100) + proven structurally (`resolveTicker` upper-cases first) |
 | C7 | Known ticker with no RPC data falls back to the page, else `NO_DATA`. | `quote` | tested |
 | C8 | HTTP 429 -> RATE_LIMITED, other non-2xx -> HTTP_ERROR, fetch failure -> NETWORK_ERROR; `batchQuote` swallows non-429 chunk errors. | README error table | tested |
-| <a id="c9"></a>C9 | Every error thrown by the public API is a `GFinanceError` (README). | Orbi `instanceof GFinanceError` checks | **COUNTEREXAMPLE**: a body that errors mid-read makes `quote`/`financials`/`indices` throw a plain `TypeError`. |
-| <a id="c10"></a>C10 | `options.timeout` bounds the request. | README "Request timeout" | **COUNTEREXAMPLE**: the timer is cleared once headers arrive; a body that stalls is never aborted (`indices({timeout: 50})` still pending after 1 s; in Node, undici's own 300 s body timeout is the only bound). |
-| <a id="c11"></a>C11 | Offline errors report NETWORK_ERROR. | README error table | **COUNTEREXAMPLE**: `quote("ZZZZQ")` (unknown symbol) offline throws `NOT_FOUND`; the network error is kept in an unused `lastError`. |
-| <a id="c12"></a>C12 | Distinct inputs never share a result slot. | C1 | **COUNTEREXAMPLE**: `{symbol:"A:B", exchange:"C"}` and `{symbol:"A", exchange:"B:C"}` share key `A:B:C`, so both get the second's quote. Impact: none in practice (no real symbol or exchange contains `:`; the CLI splits on it). |
+| <a id="c9"></a>C9 | Every error thrown by the public API is a `GFinanceError` (README). | Orbi `instanceof GFinanceError` checks | **fixed in claude/fixes** (was COUNTEREXAMPLE): a body that errored mid-read made `quote`/`financials`/`indices` throw a plain `TypeError`. The body is now read inside `fetchWithTimeout`, which maps the failure to `NETWORK_ERROR`. |
+| <a id="c10"></a>C10 | `options.timeout` bounds the request. | README "Request timeout" | **fixed in claude/fixes** (was COUNTEREXAMPLE): the timer was cleared once headers arrived, so a stalled body was never aborted (`indices({timeout: 50})` still pending after 1 s). The timer now covers headers and body; a stall past it is `TIMEOUT`. |
+| <a id="c11"></a>C11 | Offline errors report NETWORK_ERROR. | README error table | **fixed in claude/fixes** (was COUNTEREXAMPLE): `quote("ZZZZQ")` (unknown symbol) offline threw `NOT_FOUND`. `NOT_FOUND` now needs every fallback exchange to have answered; otherwise `quote()` throws the first lookup failure (`NETWORK_ERROR` offline). RATE_LIMITED still stops at once; `batchQuote` still skips failed chunks. |
+| <a id="c12"></a>C12 | Distinct inputs never share a result slot. | C1 | **fixed in claude/fixes** (was COUNTEREXAMPLE): `{symbol:"A:B", exchange:"C"}` and `{symbol:"A", exchange:"B:C"}` shared key `A:B:C`. The key is now `JSON.stringify([symbol, exchange])`. Impact was none in practice (no real symbol or exchange contains `:`). |
 | C13 | `financials`/`indices` send one RPC each and parse the recorded payloads. | public API | tested |
 | C14 | Batched fallbacks: every unknown ticker resolves to its first listing in `FALLBACK_EXCHANGES` order, with one round of requests per exchange. The results half also passes against the pre-batching code (300 cases), so batching changed request count, not answers. | `batchQuote` | tested (100) |
 | C15 | A non-429 failure of a batched fallback chunk costs only the tickers whose own request fails: the chunk is retried one request per ticker on the same exchange, and a 429 during the retry still stops with RATE_LIMITED. | `batchQuote` | tested (reviewer repros: a ticker that fails every request it is in, HTTP 500, gives `["Zqa Corp"]` as before, not `[]`; one 503 on the NYSE fallback keeps ZQA on NYSE, not TSE) |

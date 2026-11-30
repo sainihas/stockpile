@@ -471,3 +471,39 @@ describe("backward compatibility", () => {
     }
   });
 });
+
+describe("cli subcommands", () => {
+  const capture = async (fn: () => Promise<number>) => {
+    const lines: string[] = [];
+    const log = console.log;
+    const err = console.error;
+    console.log = (...a: unknown[]) => void lines.push(a.join(" "));
+    console.error = (...a: unknown[]) => void lines.push(a.join(" "));
+    try {
+      return { code: await fn(), out: lines.join("\n") };
+    } finally {
+      console.log = log;
+      console.error = err;
+    }
+  };
+
+  test("markets --json prints parsed data", async () => {
+    const { runCommand } = await import("../bin/commands.js");
+    const r = await capture(() => runCommand(["markets", "--json"]));
+    assert.equal(r.code, 0);
+    assert.equal(JSON.parse(r.out).americas[0].symbol, ".DJI");
+  });
+
+  test("table output and argument errors", async () => {
+    const { runCommand } = await import("../bin/commands.js");
+    const ok = await capture(() => runCommand(["statements", "AAPL"]));
+    assert.equal(ok.code, 0);
+    assert.match(ok.out, /Q4 2026\s+114\.48B/);
+    const bad = await capture(() => runCommand(["chart", "AAPL", "2W"]));
+    assert.equal(bad.code, 1);
+    assert.match(bad.out, /INVALID_ARGUMENT/);
+    const missing = await capture(() => runCommand(["profile"]));
+    assert.equal(missing.code, 1);
+    assert.equal(seen.length, 1);
+  });
+});

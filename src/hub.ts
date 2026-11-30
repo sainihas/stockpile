@@ -113,7 +113,10 @@ export async function resolve(
 // ---------------------------------------------------------------------------
 
 export interface ChartOptions extends HubOptions {
-  /** Also return OHLC candles (5-minute for 1D, daily or weekly otherwise). */
+  /**
+   * Also return OHLC candles (5-minute for 1D, daily or weekly otherwise).
+   * Instruments without intraday OHLC (mutual funds report NAV only) get [].
+   */
   candles?: boolean;
 }
 
@@ -193,6 +196,7 @@ export async function profile(input: InstrumentInput, options?: HubOptions): Pro
   const data = await callRpc("JL8oKc", [[instrumentArg(ref)]], options);
   const p = parseProfile(data, ref);
   if (!p) throw new GFinanceError(`No profile for ${label(ref)}`, "NO_DATA");
+  if (!p.name && ref.quote) p.name = `${ref.symbol} / ${ref.quote}`;
   return p;
 }
 
@@ -259,7 +263,8 @@ export async function news(
 ): Promise<NewsArticle[]> {
   const limit = options?.limit ?? 12;
   const args = input ? [5, limit, [instrumentArg(toInstrumentRef(input))]] : [2, limit];
-  return parseNews(await callRpc("kA4MVd", args, options));
+  // Google treats the count as a hint for the market list; enforce it here.
+  return parseNews(await callRpc("kA4MVd", args, options)).slice(0, limit);
 }
 
 /** Top market headlines strip (MlXU3e). */

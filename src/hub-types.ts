@@ -40,7 +40,7 @@ export interface PriceSnapshot {
   /** For pairs: the quote currency (`USD` in BTC-USD). */
   quote: string | null;
   name: string;
-  /** Google's instrument kind: 0 listed security (stock/ETF/fund), 1 index, 3 currency or crypto pair. */
+  /** Google's instrument kind: 0 stock, 1 index, 3 currency or crypto pair, 5 ETF / fund. */
   kind: number | null;
   currency: string | null;
   price: number | null;
